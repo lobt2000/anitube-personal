@@ -1,5 +1,5 @@
 import { API_ORIGIN, MIN_REQUEST_GAP_MS } from './constants';
-import type { AniHubListItem } from '../db/types';
+import type { AniHubAiringSlot, AniHubListItem } from '../db/types';
 
 const MAX_RETRIES = 3;
 
@@ -98,4 +98,52 @@ export async function getSimilar(id: number): Promise<AniHubListItem[]> {
   return data
     .map((row) => asListItem(row as Record<string, unknown>))
     .filter((x): x is AniHubListItem => x != null);
+}
+
+function asAiringSlot(raw: Record<string, unknown>): AniHubAiringSlot | null {
+  const id = Number(raw.id);
+  const anime = raw.anime as Record<string, unknown> | undefined;
+  const anihubId = Number(anime?.id);
+  const episode = Number(raw.episode);
+  const airingAtMs = raw.airing_at
+    ? Date.parse(String(raw.airing_at))
+    : Number(raw.airing_at_timestamp) * 1000;
+  if (
+    !Number.isFinite(id) ||
+    !Number.isFinite(anihubId) ||
+    !Number.isFinite(episode) ||
+    !Number.isFinite(airingAtMs)
+  ) {
+    return null;
+  }
+  return {
+    id,
+    anihubId,
+    episode,
+    airingAtMs,
+    isUpcoming: Boolean(raw.is_upcoming),
+    titleUkrainian: anime?.title_ukrainian != null ? String(anime.title_ukrainian) : null,
+    titleOriginal: anime?.title_original != null ? String(anime.title_original) : null,
+  };
+}
+
+/** Airing window: default API window is now → +14 days. Trailing slash required. */
+export async function getAiringSchedule(options?: {
+  onlyUkrainian?: boolean;
+  startSec?: number;
+  endSec?: number;
+}): Promise<AniHubAiringSlot[]> {
+  const params = new URLSearchParams({
+    group_by: 'flat',
+    only_ukrainian: String(options?.onlyUkrainian ?? true),
+  });
+  if (options?.startSec != null) params.set('start', String(options.startSec));
+  if (options?.endSec != null) params.set('end', String(options.endSec));
+  const data = (await fetchJson(
+    `${API_ORIGIN}/airing-schedule/?${params.toString()}`,
+  )) as { results?: unknown[] };
+  if (!Array.isArray(data.results)) return [];
+  return data.results
+    .map((row) => asAiringSlot(row as Record<string, unknown>))
+    .filter((x): x is AniHubAiringSlot => x != null);
 }

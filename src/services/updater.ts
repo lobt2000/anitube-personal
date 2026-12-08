@@ -1,5 +1,11 @@
 import { fetchAnimeMetadata } from '../anitube/fetch';
 import {
+  fetchAiringScheduleSafe,
+  matchScheduleToTitles,
+  prioritizeTitlesBySchedule,
+  reminderCandidates,
+} from '../anihub/schedule';
+import {
   applyEpisodeUpdate,
   getDb,
   healPlaceholderTitles,
@@ -8,7 +14,7 @@ import {
   upsertTitleFromParsed,
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
-import { notifyUpdates } from './notifications';
+import { notifyUpdates, scheduleAiringReminders } from './notifications';
 
 async function refreshSimilar(
   titleId: number,
@@ -61,9 +67,15 @@ export async function checkAllTitlesForUpdates(options?: {
     try {
       const all = await listTitles('all');
       // Notify mainly for active lists (watching / planned / legacy ongoing)
-      const titles = all.filter((t) =>
+      let titles = all.filter((t) =>
         ['watching', 'planned', 'ongoing', 'on_hold'].includes(t.status),
       );
+
+      // AniHub airing schedule: check mapped titles that air soon first (optional).
+      const slots = await fetchAiringScheduleSafe();
+      const trackedAiring = await matchScheduleToTitles(slots, titles);
+      titles = prioritizeTitlesBySchedule(titles, trackedAiring);
+
       const result: UpdateResult = { checked: 0, updated: [], errors: [] };
 
       let index = 0;
@@ -124,6 +136,15 @@ export async function checkAllTitlesForUpdates(options?: {
             episodesCurrent: u.current,
           })),
         );
+      }
+
+      // Background only: schedule soft reminders from AniHub airing (mapped titles).
+      if (wantNotify && trackedAiring.length) {
+        try {
+          await scheduleAiringReminders(reminderCandidates(trackedAiring));
+        } catch {
+          // optional — never fail the update scan
+        }
       }
 
       return result;

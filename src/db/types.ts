@@ -142,3 +142,14 @@ export interface AniHubListItem {
   poster_url: string | null;
   episodes_count: number | null;
 }
+
+/** One slot from AniHub `GET /airing-schedule/` (flat). */
+export interface AniHubAiringSlot {
+  id: number;
+  anihubId: number;
+  episode: number;
+  airingAtMs: number;
+  isUpcoming: boolean;
+  titleUkrainian: string | null;
+  titleOriginal: string | null;
+}
