@@ -1,5 +1,9 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
+import {
+  buildUpdateNotificationContent,
+  type UpdateNotice,
+} from './notificationContent';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -35,6 +39,24 @@ export async function notifyNewEpisodes(
       data: { title },
     },
     trigger: null,
+  });
+}
+
+export async function notifyUpdates(updates: UpdateNotice[]): Promise<void> {
+  const content = buildUpdateNotificationContent(updates);
+  if (!content) return;
+
+  const granted = await ensureNotificationPermissions();
+  if (!granted) return;
+
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: content.title,
+      body: content.body,
+      data: content.data,
+    },
+    // SDK 58: immediate delivery + Android channel via ChannelAwareTriggerInput
+    trigger: { channelId: 'updates' },
   });
 }
 
