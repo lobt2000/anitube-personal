@@ -12,26 +12,56 @@ function newsIdFromUrl(url: string): string | null {
   return m?.[1] ?? null;
 }
 
-function parseEpisodes(html: string): { current: number; total: number | null } {
-  const upSeries = matchFirst(html, /<div class="up-series">\s*([^<]+)/i);
-  if (upSeries) {
-    const range = stripTags(upSeries).match(/(\d+)\s*з\s*(\d+)/i);
-    if (range) return { current: Number(range[1]), total: Number(range[2]) };
-    const single = stripTags(upSeries).match(/(\d+)/);
-    if (single) return { current: Number(single[1]), total: null };
-  }
+/** Badge text on list cards ("Озв+Суб", "Озвучення") — not an anime title. */
+export function isPlaceholderTitle(name: string): boolean {
+  const trimmed = name.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return true;
+  const compact = trimmed.replace(/\s+/g, '');
+  if (/^(озв\+суб|озвучення|субтитри|суб|озв|d\+s)$/i.test(compact)) return true;
+  if (/^додано\b/i.test(trimmed)) return true;
+  return false;
+}
 
-  const block =
-    matchFirst(html, /<strong>\s*Серій:\s*<\/strong>\s*([^<\n]+)/i) ??
-    matchFirst(html, /<dt>\s*Серій:\s*<\/dt>\s*([^<\n]+)/i) ??
-    '';
-  const cleaned = stripTags(block);
-  const range = cleaned.match(/(\d+)\s*з\s*(\d+)/i);
-  if (range) {
-    return { current: Number(range[1]), total: Number(range[2]) };
+export function cleanAnimeName(raw: string): string {
+  return stripTags(raw)
+    .replace(/^Аніме\s+/i, '')
+    .replace(/\s*українською онлайн\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function firstRealName(candidates: (string | null | undefined)[]): string {
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const name = cleanAnimeName(raw);
+    if (name && !isPlaceholderTitle(name)) return name;
   }
+  return '';
+}
+
+function parseEpisodeText(text: string): { current: number; total: number | null } | null {
+  const cleaned = stripTags(text);
+  const range = cleaned.match(/(\d+)\s*з\s*(\d+)/i);
+  if (range) return { current: Number(range[1]), total: Number(range[2]) };
   const single = cleaned.match(/(\d+)/);
-  return { current: single ? Number(single[1]) : 0, total: null };
+  if (single) return { current: Number(single[1]), total: null };
+  return null;
+}
+
+function parseEpisodes(html: string): { current: number; total: number | null } {
+  const sources = [
+    matchFirst(html, /<div class="up-series">\s*([^<]+)/i),
+    matchFirst(html, /data-episode="([^"]+)"/i),
+    matchFirst(html, /<strong>\s*Серій:\s*<\/strong>\s*([^<\n]+)/i),
+    matchFirst(html, /<dt>\s*Серій:\s*<\/dt>\s*([^<\n]+)/i),
+    matchFirst(html, /Кількість епізодів:\s*<\/span>\s*([^<]+)/i),
+  ];
+  for (const source of sources) {
+    if (!source) continue;
+    const parsed = parseEpisodeText(source);
+    if (parsed && (parsed.current > 0 || parsed.total != null)) return parsed;
+  }
+  return { current: 0, total: null };
 }
 
 export function deriveCompletion(
@@ -119,8 +149,10 @@ export function parseAnimePage(html: string, pageUrl: string): ParsedAnime {
   const url = normalizeAnimeUrl(pageUrl);
   const ogTitle = matchFirst(html, /property="og:title"\s+content="([^"]+)"/i);
   const h2Title = matchFirst(html, /<h2[^>]*>\s*([\s\S]*?)<ul class="reset moder">/i);
-  let name = h2Title ? stripTags(h2Title) : ogTitle ? decodeEntities(ogTitle) : '';
-  name = name.replace(/\s*українською онлайн\s*$/i, '').trim();
+  const h2Plain = matchFirst(html, /<h2[^>]*>\s*([^<]+)/i);
+  const h1Title = matchFirst(html, /<h1[^>]*>\s*([\s\S]*?)<\/h1>/i);
+  const docTitle = matchFirst(html, /<title>([^<]+)<\/title>/i);
+  const name = firstRealName([h2Title, h1Title, ogTitle, docTitle, h2Plain]);
   if (!name) throw new Error('Could not parse anime title');
 
   const poster =
@@ -184,12 +216,12 @@ export function parseCatalogCard(chunk: string, scrapedAt: string): CatalogEntry
   if (!href || !/\/\d+-[^/]+\.html/i.test(href)) return null;
 
   const url = absolutizeUrl(href, SITE_ORIGIN);
-  const nameRaw =
-    matchFirst(chunk, /<h2[^>]*>\s*([^<]+)/i) ??
-    matchFirst(chunk, /<h2[^>]*>\s*<a[^>]*>([^<]+)<\/a>/i) ??
-    matchFirst(chunk, /title="Перегляд:\s*([^"]+)"/i);
-  if (!nameRaw) return null;
-  const name = decodeEntities(nameRaw.trim());
+  const name = firstRealName([
+    matchFirst(chunk, /<h2[^>]*>\s*([^<]+)/i),
+    matchFirst(chunk, /<h2[^>]*>\s*<a[^>]*>([^<]+)<\/a>/i),
+    matchFirst(chunk, /title="Перегляд:\s*([^"]+)"/i),
+    matchFirst(chunk, /<img[^>]+alt="([^"]+)"/i),
+  ]);
   if (!name) return null;
 
   const poster =

@@ -11,10 +11,14 @@ Notifications.setNotificationHandler({
 });
 
 export async function ensureNotificationPermissions(): Promise<boolean> {
-  const current = await Notifications.getPermissionsAsync();
-  if (current.granted) return true;
-  const asked = await Notifications.requestPermissionsAsync();
-  return asked.granted;
+  try {
+    const current = await Notifications.getPermissionsAsync();
+    if (current.granted) return true;
+    const asked = await Notifications.requestPermissionsAsync();
+    return asked.granted;
+  } catch {
+    return false;
+  }
 }
 
 export async function notifyNewEpisodes(
@@ -35,10 +39,13 @@ export async function notifyNewEpisodes(
 }
 
 export async function configureAndroidChannel(): Promise<void> {
-  if (Platform.OS === 'android') {
+  if (Platform.OS !== 'android') return;
+  try {
     await Notifications.setNotificationChannelAsync('updates', {
       name: 'Оновлення серій',
-      importance: Notifications.AndroidImportance.DEFAULT,
+      importance: Notifications.AndroidImportance?.DEFAULT ?? 5,
     });
+  } catch {
+    // Expo Go rejects channel setup with a native null error. The list still loads.
   }
 }

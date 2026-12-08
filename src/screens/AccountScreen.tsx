@@ -60,14 +60,44 @@ const SCRAPE_JS = `
       if (!u) return null;
       try { return new URL(u, location.origin).href; } catch (e) { return u; }
     }
+    function looksLikeTitle(name) {
+      if (!name || name.length < 2) return false;
+      var compact = name.replace(/\\s+/g, '');
+      if (/^(озв\\+суб|озвучення|субтитри|суб|озв|d\\+s)$/i.test(compact)) return false;
+      if (/^додано\\b/i.test(name)) return false;
+      return true;
+    }
+    function pickName(el) {
+      var h2 = el.querySelector('h2');
+      if (h2) {
+        var t = (h2.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (looksLikeTitle(t)) return t;
+      }
+      var titled = el.querySelector('a[title*="Перегляд"]');
+      if (titled) {
+        var fromAttr = (titled.getAttribute('title') || '').replace(/^Перегляд:\\s*/i, '').trim();
+        if (looksLikeTitle(fromAttr)) return fromAttr;
+      }
+      var img = el.querySelector('img[alt]');
+      if (img) {
+        var alt = (img.getAttribute('alt') || '').trim();
+        if (looksLikeTitle(alt)) return alt;
+      }
+      var links = el.querySelectorAll('a[href*=".html"]');
+      for (var i = 0; i < links.length; i++) {
+        var n = (links[i].textContent || '').replace(/\\s+/g, ' ').trim();
+        if (looksLikeTitle(n) && n.length < 180) return n;
+      }
+      return '';
+    }
     const items = [];
     const nodes = document.querySelectorAll('article.story, #dle-content article, .box.story, article');
     nodes.forEach(function(el) {
-      const a = el.querySelector('h2 a[href]') || el.querySelector('a[href*=".html"]');
+      const a = el.querySelector('a.short-title[title], h2 a[href], a[href*=".html"]');
       if (!a || !a.href) return;
       if (!/anitube\\.in\\.ua\\/\\d+-/i.test(a.href) && !/\\/\\d+-[^/]+\\.html/i.test(a.href)) return;
-      const name = (a.textContent || '').replace(/\\s+/g, ' ').trim();
-      if (!name || name.length < 2) return;
+      const name = pickName(el);
+      if (!name) return;
       const img = el.querySelector('img[data-src], .story_post img, .story_c_l img, img');
       const poster = img ? (img.getAttribute('data-src') || img.getAttribute('src')) : null;
       const blockText = el.innerText || el.textContent || '';

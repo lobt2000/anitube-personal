@@ -2,6 +2,7 @@ import { fetchAnimeMetadata } from '../anitube/fetch';
 import {
   applyEpisodeUpdate,
   getDb,
+  healPlaceholderTitles,
   listTitles,
   setTitleStatus,
   upsertTitleFromParsed,
@@ -26,8 +27,8 @@ async function refreshSimilar(
 
 export type UpdateResult = {
   checked: number;
-  updated: Array<{ title: TitleRow; previous: number; current: number }>;
-  errors: Array<{ url: string; message: string }>;
+  updated: { title: TitleRow; previous: number; current: number }[];
+  errors: { url: string; name: string; message: string }[];
 };
 
 export async function addTitleByUrl(
@@ -48,7 +49,8 @@ export async function checkAllTitlesForUpdates(options?: {
   concurrency?: number;
 }): Promise<UpdateResult> {
   const notify = options?.notify ?? true;
-  const concurrency = options?.concurrency ?? 2;
+  // Keep at 1 by default: AniTube rate-limits aggressive parallel refresh (HTTP 429).
+  const concurrency = options?.concurrency ?? 1;
   const all = await listTitles('all');
   // Notify mainly for active lists (watching / planned / legacy ongoing)
   const titles = all.filter((t) =>
@@ -84,6 +86,7 @@ export async function checkAllTitlesForUpdates(options?: {
       } catch (error) {
         result.errors.push({
           url: row.anitube_url,
+          name: row.name,
           message: error instanceof Error ? error.message : String(error),
         });
       }
@@ -91,5 +94,14 @@ export async function checkAllTitlesForUpdates(options?: {
   }
 
   await Promise.all(Array.from({ length: Math.min(concurrency, titles.length || 1) }, () => worker()));
+  await healPlaceholderTitles();
+  if (result.errors.length) {
+    const fresh = await listTitles('all');
+    const byUrl = new Map(fresh.map((row) => [row.anitube_url, row.name]));
+    for (const err of result.errors) {
+      const healed = byUrl.get(err.url);
+      if (healed) err.name = healed;
+    }
+  }
   return result;
 }

@@ -18,6 +18,10 @@ import {
   buildRecommendations,
   countHistorySources,
   enrichFromWatchHistory,
+  loadCachedRecommendations,
+  recommendationsFingerprint,
+  saveRecommendationsCache,
+  updateCachedRecommendations,
   type Recommendation,
 } from '../services/recommendations';
 import { addTitleByUrl } from '../services/updater';
@@ -42,9 +46,28 @@ function Chip({
       onPress={onPress}
       style={[styles.chip, active && styles.chipActive]}
     >
-      <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+      <Text
+        style={[styles.chipText, active && styles.chipTextActive]}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
     </Pressable>
   );
+}
+
+function formatBuiltAt(iso: string): string {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString('uk-UA', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
 }
 
 export function ForYouScreen() {
@@ -55,39 +78,71 @@ export function ForYouScreen() {
   const [busyUrl, setBusyUrl] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [coldStart, setColdStart] = useState(false);
+  const [fromCache, setFromCache] = useState(false);
   const [completionFilter, setCompletionFilter] = useState<CompletionFilter>('all');
   const [genreFilter, setGenreFilter] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
 
-  const load = useCallback(async (withEnrich: boolean) => {
+  const applyStatsBanner = (
+    stats: Awaited<ReturnType<typeof countHistorySources>>,
+    count: number,
+    cachedAt?: string,
+  ) => {
+    const tasteCount = stats.watching + stats.completed + stats.planned;
+    setColdStart(tasteCount < COLD_START_THRESHOLD);
+    const base = `Переглядаю ${stats.watching}, Переглянуто ${stats.completed}, Заплановано ${stats.planned} · показ ${count}`;
+    setInfo(
+      cachedAt
+        ? `${base} · з кешу (${formatBuiltAt(cachedAt)})`
+        : base,
+    );
+  };
+
+  const persistAndShow = async (recs: Recommendation[]) => {
+    setItems(recs);
+    setFromCache(false);
+    const stats = await countHistorySources();
+    await saveRecommendationsCache(recs, recommendationsFingerprint(stats));
+    applyStatsBanner(stats, recs.length);
+  };
+
+  const load = useCallback(async (forceRebuild: boolean) => {
     setLoading(true);
     try {
       const boot = await ensureBundledCatalogImported();
       if (boot.imported) setInfo(boot.reason);
 
       const stats = await countHistorySources();
-      const tasteCount = stats.watching + stats.completed + stats.planned;
-      setColdStart(tasteCount < COLD_START_THRESHOLD);
-      setInfo(
-        `База: Переглядаю ${stats.watching}, Переглянуто ${stats.completed}, Заплановано ${stats.planned}, каталог ${stats.catalog}, схожих ${stats.similar}`,
-      );
+      const fingerprint = recommendationsFingerprint(stats);
+      applyStatsBanner(stats, 0);
 
-      if (withEnrich && (stats.watching > 0 || stats.completed > 0 || stats.planned > 0)) {
-        setEnriching(true);
-        if (stats.catalog === 0) {
-          setInfo('Каталог порожній — підтягую перші сторінки AniTube…');
-          await syncCatalogIncremental({
-            maxPages: 8,
-            onProgress: (p) => setInfo(p.message),
-          });
+      if (!forceRebuild) {
+        const cached = await loadCachedRecommendations();
+        if (cached && cached.fingerprint === fingerprint && cached.items.length > 0) {
+          setItems(cached.items);
+          setFromCache(true);
+          applyStatsBanner(stats, cached.items.length, cached.builtAt);
+          return;
         }
-        setInfo('Будую рекомендації з каталогу…');
-        const recsQuick = await buildRecommendations();
-        setItems(recsQuick);
+      }
 
-        setInfo(
-          `Додатково пробую AniTube «Схоже» (можна пропустити, якщо довго)…`,
-        );
+      if (stats.catalog === 0 && (stats.watching > 0 || stats.completed > 0 || stats.planned > 0)) {
+        setEnriching(true);
+        setInfo('Каталог порожній — підтягую перші сторінки AniTube…');
+        await syncCatalogIncremental({
+          maxPages: 8,
+          onProgress: (p) => setInfo(p.message),
+        });
+        setEnriching(false);
+      }
+
+      setInfo('Будую рекомендації з каталогу…');
+      let recs = await buildRecommendations();
+      setItems(recs);
+
+      if (forceRebuild && (stats.watching > 0 || stats.completed > 0)) {
+        setEnriching(true);
+        setInfo('Додатково пробую AniTube «Схоже»…');
         await enrichFromWatchHistory({
           maxWatching: 25,
           maxCompleted: 25,
@@ -96,16 +151,10 @@ export function ForYouScreen() {
           },
         });
         setEnriching(false);
+        recs = await buildRecommendations();
       }
 
-      const recs = await buildRecommendations();
-      setItems(recs);
-      const after = await countHistorySources();
-      const afterTaste = after.watching + after.completed + after.planned;
-      setColdStart(afterTaste < COLD_START_THRESHOLD);
-      setInfo(
-        `Переглядаю ${after.watching}, Переглянуто ${after.completed}, Заплановано ${after.planned}, каталог ${after.catalog}, схожих ${after.similar} · показ ${recs.length}`,
-      );
+      await persistAndShow(recs);
     } finally {
       setEnriching(false);
       setLoading(false);
@@ -113,7 +162,7 @@ export function ForYouScreen() {
   }, []);
 
   useEffect(() => {
-    const t = setTimeout(() => void load(true), 0);
+    const t = setTimeout(() => void load(false), 0);
     return () => clearTimeout(t);
   }, [load]);
 
@@ -147,8 +196,12 @@ export function ForYouScreen() {
     });
   }, [items, completionFilter, genreFilter, typeFilter]);
 
-  const removeFromList = (url: string) => {
-    setItems((prev) => prev.filter((i) => i.url !== url));
+  const removeFromList = async (url: string) => {
+    setItems((prev) => {
+      const next = prev.filter((i) => i.url !== url);
+      void updateCachedRecommendations(next);
+      return next;
+    });
   };
 
   const addAndOpen = async (item: Recommendation) => {
@@ -160,7 +213,7 @@ export function ForYouScreen() {
         url: title.anitube_url,
         name: title.name,
       });
-      removeFromList(item.url);
+      await removeFromList(item.url);
     } catch (error) {
       Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
     } finally {
@@ -172,7 +225,7 @@ export function ForYouScreen() {
     setBusyUrl(item.url);
     try {
       await addTitleByUrl(item.url, { status: 'planned' });
-      removeFromList(item.url);
+      await removeFromList(item.url);
     } catch (error) {
       Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
     } finally {
@@ -184,7 +237,7 @@ export function ForYouScreen() {
     setBusyUrl(item.url);
     try {
       await hideRecommendation(item.url, item.name);
-      removeFromList(item.url);
+      await removeFromList(item.url);
     } catch (error) {
       Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
     } finally {
@@ -204,8 +257,7 @@ export function ForYouScreen() {
   return (
     <View style={styles.container}>
       <Text style={styles.hint}>
-        Підбір за Переглядаю / Переглянуто / Заплановано та обраними ★: жанри, переклад, тип,
-        рейтинг. Фільтри нижче · «Не цікавить» ховає з рекомендацій.
+        Підбір за вашими списками та ★. Кеш відкриває швидко; «Перерахувати» оновлює з каталогу.
       </Text>
       {coldStart ? (
         <Text style={styles.coldStart}>
@@ -214,49 +266,77 @@ export function ForYouScreen() {
       ) : null}
       {info ? <Text style={styles.info}>{info}</Text> : null}
 
-      <Pressable
-        style={[styles.refreshBtn, enriching && styles.disabled]}
-        disabled={enriching}
-        onPress={() => void load(true)}
-      >
-        <Text style={styles.refreshText}>
-          {enriching ? 'Оновлення…' : 'Оновити рекомендації'}
-        </Text>
-      </Pressable>
+      <View style={styles.toolbar}>
+        <Pressable
+          style={[styles.refreshBtn, enriching && styles.disabled]}
+          disabled={enriching}
+          onPress={() => void load(true)}
+        >
+          <Text style={styles.refreshText}>
+            {enriching ? 'Оновлення…' : 'Перерахувати'}
+          </Text>
+        </Pressable>
+        {fromCache ? (
+          <Text style={styles.cacheBadge}>кеш</Text>
+        ) : null}
+      </View>
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipRow}
-        style={styles.chipScroll}
-      >
-        <Chip
-          label="Усі"
-          active={completionFilter === 'all'}
-          onPress={() => setCompletionFilter('all')}
-        />
-        <Chip
-          label="Онґоїнґ"
-          active={completionFilter === 'ongoing'}
-          onPress={() => setCompletionFilter('ongoing')}
-        />
-        {genreChips.map((g) => (
+      <View style={styles.filters}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipRow}
+        >
           <Chip
-            key={`g-${g}`}
-            label={g}
-            active={genreFilter === g}
-            onPress={() => setGenreFilter((prev) => (prev === g ? null : g))}
+            label="Усі"
+            active={completionFilter === 'all' && !genreFilter && !typeFilter}
+            onPress={() => {
+              setCompletionFilter('all');
+              setGenreFilter(null);
+              setTypeFilter(null);
+            }}
           />
-        ))}
-        {typeChips.map((t) => (
           <Chip
-            key={`t-${t}`}
-            label={t}
-            active={typeFilter === t}
-            onPress={() => setTypeFilter((prev) => (prev === t ? null : t))}
+            label="Онґоїнґ"
+            active={completionFilter === 'ongoing'}
+            onPress={() =>
+              setCompletionFilter((prev) => (prev === 'ongoing' ? 'all' : 'ongoing'))
+            }
           />
-        ))}
-      </ScrollView>
+        </ScrollView>
+        {genreChips.length ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chipRow}
+          >
+            {genreChips.map((g) => (
+              <Chip
+                key={`g-${g}`}
+                label={g}
+                active={genreFilter === g}
+                onPress={() => setGenreFilter((prev) => (prev === g ? null : g))}
+              />
+            ))}
+          </ScrollView>
+        ) : null}
+        {typeChips.length ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chipRow}
+          >
+            {typeChips.map((t) => (
+              <Chip
+                key={`t-${t}`}
+                label={t}
+                active={typeFilter === t}
+                onPress={() => setTypeFilter((prev) => (prev === t ? null : t))}
+              />
+            ))}
+          </ScrollView>
+        ) : null}
+      </View>
 
       <FlatList
         data={filtered}
@@ -266,8 +346,8 @@ export function ForYouScreen() {
         ListEmptyComponent={
           <Text style={styles.empty}>
             {items.length
-              ? 'Немає збігів за фільтрами — скиньте чіпи або оновіть список.'
-              : 'Спочатку імпортуйте списки на вкладці «Акаунт» (Переглядаю / Переглянуто / Заплановано), зберіть каталог, потім натисніть «Оновити рекомендації».'}
+              ? 'Немає збігів за фільтрами — скиньте чіпи або перерахуйте.'
+              : 'Спочатку імпортуйте списки на вкладці «Акаунт», потім натисніть «Перерахувати».'}
           </Text>
         }
         renderItem={({ item }) => {
@@ -286,14 +366,14 @@ export function ForYouScreen() {
                   disabled={busy}
                   onPress={() => void addToPlanned(item)}
                 >
-                  <Text style={styles.actionText}>У планую</Text>
+                  <Text style={styles.actionText}>В план</Text>
                 </Pressable>
                 <Pressable
                   style={[styles.actionBtn, styles.actionDismiss, busy && styles.disabled]}
                   disabled={busy}
                   onPress={() => void dismissItem(item)}
                 >
-                  <Text style={[styles.actionText, styles.actionDismissText]}>Не цікавить</Text>
+                  <Text style={[styles.actionText, styles.actionDismissText]}>Приховати</Text>
                 </Pressable>
               </View>
             </View>
@@ -333,47 +413,61 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginBottom: spacing.sm,
   },
-  refreshBtn: {
-    alignSelf: 'flex-start',
-    backgroundColor: colors.accentSoft,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+  toolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
     marginBottom: spacing.sm,
   },
+  refreshBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.accent,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
   refreshText: {
-    color: colors.text,
+    color: colors.bg,
     fontWeight: '700',
     fontSize: 13,
+  },
+  cacheBadge: {
+    color: colors.textMuted,
+    fontSize: 12,
+    fontWeight: '600',
+    textTransform: 'uppercase',
   },
   disabled: {
     opacity: 0.5,
   },
-  chipScroll: {
-    maxHeight: 40,
+  filters: {
+    gap: spacing.sm,
     marginBottom: spacing.md,
   },
   chipRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
+    paddingVertical: 2,
     paddingRight: spacing.sm,
   },
   chip: {
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.surface,
     borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderWidth: 1,
     borderColor: colors.border,
+    minHeight: 36,
+    justifyContent: 'center',
   },
   chipActive: {
     backgroundColor: colors.accentSoft,
     borderColor: colors.accent,
   },
   chipText: {
-    color: colors.textMuted,
-    fontSize: 12,
+    color: colors.text,
+    fontSize: 13,
     fontWeight: '600',
   },
   chipTextActive: {
@@ -388,10 +482,10 @@ const styles = StyleSheet.create({
     paddingLeft: 64 + spacing.md,
   },
   actionBtn: {
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.surface,
     borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderWidth: 1,
     borderColor: colors.border,
   },

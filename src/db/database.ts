@@ -1,4 +1,5 @@
 import * as SQLite from 'expo-sqlite';
+import { isPlaceholderTitle } from '../anitube/parser';
 import type {
   HistoryEvent,
   HistoryRow,
@@ -253,6 +254,26 @@ export async function listTitles(
   );
 }
 
+/** Replace stored "Озв+Суб" (and similar badges) with the catalog title. */
+export async function healPlaceholderTitles(): Promise<number> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ id: number; name: string; anitube_url: string }>(
+    'SELECT id, name, anitube_url FROM titles',
+  );
+  let fixed = 0;
+  for (const row of rows) {
+    if (!isPlaceholderTitle(row.name)) continue;
+    const catalog = await db.getFirstAsync<{ name: string }>(
+      'SELECT name FROM catalog WHERE anitube_url = ?',
+      [row.anitube_url],
+    );
+    if (!catalog || isPlaceholderTitle(catalog.name)) continue;
+    await db.runAsync('UPDATE titles SET name = ? WHERE id = ?', [catalog.name, row.id]);
+    fixed += 1;
+  }
+  return fixed;
+}
+
 export async function upsertFromListItem(
   item: {
     url: string;
@@ -272,6 +293,18 @@ export async function upsertFromListItem(
     [item.url],
   );
   const newsId = item.url.match(/\/(\d+)-/)?.[1] ?? null;
+  let name = item.name;
+  if (isPlaceholderTitle(name)) {
+    if (existing && !isPlaceholderTitle(existing.name)) {
+      name = existing.name;
+    } else {
+      const catalog = await db.getFirstAsync<{ name: string }>(
+        'SELECT name FROM catalog WHERE anitube_url = ?',
+        [item.url],
+      );
+      if (catalog && !isPlaceholderTitle(catalog.name)) name = catalog.name;
+    }
+  }
   const episodesCurrent = item.episodesCurrent ?? existing?.episodes_current ?? 0;
   const episodesTotal = item.episodesTotal ?? existing?.episodes_total ?? null;
   const genresJson = JSON.stringify(item.genres ?? []);
@@ -289,7 +322,7 @@ export async function upsertFromListItem(
        WHERE id = ?`,
       [
         newsId,
-        item.name,
+        name,
         item.posterUrl,
         genresJson,
         genresJson,
@@ -314,7 +347,7 @@ export async function upsertFromListItem(
     [
       item.url,
       newsId,
-      item.name,
+      name,
       item.posterUrl,
       genresJson,
       episodesCurrent,
@@ -383,9 +416,15 @@ export async function applyEpisodeUpdate(
   const existing = await getTitleById(id);
   if (!existing) throw new Error('Title not found');
 
-  const increased = episodesCurrent > existing.episodes_current;
-  const status = preserveStatusOnUpdate(episodesCurrent, episodesTotal, existing.status);
+  const nextCurrent =
+    episodesCurrent === 0 && existing.episodes_current > 0
+      ? existing.episodes_current
+      : episodesCurrent;
+  const nextTotal = episodesTotal ?? existing.episodes_total;
+  const increased = nextCurrent > existing.episodes_current;
+  const status = preserveStatusOnUpdate(nextCurrent, nextTotal, existing.status);
   const now = new Date().toISOString();
+  const nextName = isPlaceholderTitle(name) ? existing.name : name;
 
   await db.runAsync(
     `UPDATE titles SET
@@ -395,11 +434,11 @@ export async function applyEpisodeUpdate(
      WHERE id = ?`,
     [
       newsId,
-      name,
+      nextName,
       posterUrl,
       JSON.stringify(genres),
-      episodesCurrent,
-      episodesTotal,
+      nextCurrent,
+      nextTotal,
       now,
       status,
       increased ? 1 : 0,
@@ -409,7 +448,7 @@ export async function applyEpisodeUpdate(
 
   if (increased) {
     await db.runAsync('UPDATE titles SET last_notified_episodes = ? WHERE id = ?', [
-      episodesCurrent,
+      nextCurrent,
       id,
     ]);
   }

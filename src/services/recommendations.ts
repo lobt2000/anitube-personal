@@ -2,11 +2,13 @@ import { fetchAnimeMetadata } from '../anitube/fetch';
 import { catalogRowToEntry, listCatalog } from '../db/catalog';
 import {
   getDb,
+  getSetting,
   getTrackedUrls,
   listHiddenRecommendationUrls,
   listSimilarCached,
   listTitles,
   parseGenres,
+  setSetting,
   upsertTitleFromParsed,
 } from '../db/database';
 import type { CatalogCompletion, CatalogEntry, TitleRow } from '../db/types';
@@ -22,6 +24,14 @@ export type Recommendation = {
   completion: CatalogCompletion;
   year: number | null;
   rating: number | null;
+};
+
+const RECS_CACHE_KEY = 'recommendations_cache_v1';
+
+type RecommendationsCache = {
+  fingerprint: string;
+  builtAt: string;
+  items: Recommendation[];
 };
 
 const WATCHING_WEIGHT = 2;
@@ -473,6 +483,7 @@ export async function countHistorySources(): Promise<{
   watching: number;
   completed: number;
   planned: number;
+  favorites: number;
   similar: number;
   catalog: number;
   hidden: number;
@@ -480,6 +491,7 @@ export async function countHistorySources(): Promise<{
   const watching = await listTitles('watching');
   const completed = await listTitles('completed');
   const planned = await listTitles('planned');
+  const favorites = await listTitles('favorites');
   const hidden = await listHiddenRecommendationUrls();
   const db = await getDb();
   const historyIds = [...watching, ...completed, ...planned].map((t) => t.id);
@@ -497,8 +509,58 @@ export async function countHistorySources(): Promise<{
     watching: watching.length,
     completed: completed.length,
     planned: planned.length,
+    favorites: favorites.length,
     similar,
     catalog: cat?.c ?? 0,
     hidden: hidden.size,
   };
+}
+
+export function recommendationsFingerprint(
+  stats: Awaited<ReturnType<typeof countHistorySources>>,
+): string {
+  return [
+    stats.watching,
+    stats.completed,
+    stats.planned,
+    stats.favorites,
+    stats.catalog,
+    stats.hidden,
+    stats.similar,
+  ].join('|');
+}
+
+export async function loadCachedRecommendations(): Promise<{
+  items: Recommendation[];
+  fingerprint: string;
+  builtAt: string;
+} | null> {
+  const raw = await getSetting(RECS_CACHE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as RecommendationsCache;
+    if (!parsed?.fingerprint || !Array.isArray(parsed.items)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveRecommendationsCache(
+  items: Recommendation[],
+  fingerprint: string,
+): Promise<void> {
+  const payload: RecommendationsCache = {
+    fingerprint,
+    builtAt: new Date().toISOString(),
+    items,
+  };
+  await setSetting(RECS_CACHE_KEY, JSON.stringify(payload));
+}
+
+export async function updateCachedRecommendations(
+  items: Recommendation[],
+): Promise<void> {
+  const stats = await countHistorySources();
+  await saveRecommendationsCache(items, recommendationsFingerprint(stats));
 }

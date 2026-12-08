@@ -23,7 +23,9 @@ export default function App() {
       }
       if (!cancelled) setReady(true);
       void checkAllTitlesForUpdates({ notify: true }).catch(() => undefined);
-    })();
+    })().catch(() => {
+      if (!cancelled) setReady(true);
+    });
     return () => {
       cancelled = true;
     };
