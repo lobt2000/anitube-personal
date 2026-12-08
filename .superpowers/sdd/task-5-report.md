@@ -34,3 +34,17 @@ Verification:
 - `git diff --check` — passed.
 - `npx tsc --noEmit` — existing `scripts/test-anihub-match.ts` `node:assert/strict` type error.
 - `npx expo lint` — existing unrelated errors in `HistoryScreen.tsx`, `OngoingScreen.tsx`, and `notifications.ts`; no touched-file errors.
+
+## P1 latency bound
+
+Changes:
+- Added a 2.5-second total deadline for optional AniHub recommendation enrichment.
+- Bounded mapping, `getSimilar`, and mapped-result lookups by the remaining budget.
+- Stops remaining AniHub work on timeout while preserving already-scored AniTube/catalog recommendations and completed boosts.
+
+Verification:
+- `npx --yes tsx scripts/test-anihub-match.ts` — passed.
+- `npx eslint src/services/recommendations.ts` — passed.
+- `git diff --check` — passed.
+- `npx tsc --noEmit` — existing `scripts/test-anihub-match.ts` `node:assert/strict` type error.
+- `npx expo lint` — existing unrelated errors in `HistoryScreen.tsx`, `OngoingScreen.tsx`, and `notifications.ts`; no touched-file errors.

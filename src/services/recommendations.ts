@@ -48,6 +48,26 @@ const MAX_PER_PRIMARY_GENRE = 8;
 const MAX_REASON_SOURCES = 3;
 const MAX_REASON_SHARED_GENRES = 3;
 const MAX_REASON_TRANSLATIONS = 2;
+const ANIHUB_ENRICH_BUDGET_MS = 2_500;
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T | null> {
+  if (timeoutMs <= 0) return null;
+
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timeout = setTimeout(() => resolve(null), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
 
 type HistoryAnchor = {
   title: TitleRow;
@@ -472,23 +492,39 @@ export async function buildRecommendations(
 
   // Optional AniHub similar boost (mapped titles only)
   try {
+    const deadline = Date.now() + ANIHUB_ENRICH_BUDGET_MS;
+    const remainingBudget = () => deadline - Date.now();
     const anchorsForAniHub = history
       .filter((title) => isWatching(title.status) || isCompleted(title.status))
       .slice(0, 5);
+    anihubAnchors:
     for (const source of anchorsForAniHub) {
-      const mappedAnchor = await getAniHubMap(source.anitube_url);
+      if (remainingBudget() <= 0) break;
+
+      const mappedAnchor = await withTimeout(
+        getAniHubMap(source.anitube_url),
+        remainingBudget(),
+      );
+      if (mappedAnchor == null && remainingBudget() <= 0) break;
       const anihubId = mappedAnchor?.anihub_id;
       if (anihubId == null) continue;
 
-      let similars: Awaited<ReturnType<typeof getSimilar>> = [];
+      let similars: Awaited<ReturnType<typeof getSimilar>> | null = [];
       try {
-        similars = await getSimilar(anihubId);
+        similars = await withTimeout(getSimilar(anihubId), remainingBudget());
       } catch {
         continue;
       }
+      if (similars == null) break;
 
-      const mapped = await listMappedByAniHubIds(similars.map((item) => item.id));
+      const mapped = await withTimeout(
+        listMappedByAniHubIds(similars.map((item) => item.id)),
+        remainingBudget(),
+      );
+      if (mapped == null) break;
       for (const sim of similars) {
+        if (remainingBudget() <= 0) break anihubAnchors;
+
         const relatedUrl = mapped.get(sim.id);
         if (!relatedUrl) continue;
         if (tracked.has(relatedUrl) || hidden.has(relatedUrl)) continue;
