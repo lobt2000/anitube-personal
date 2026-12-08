@@ -8,7 +8,7 @@ import {
   upsertTitleFromParsed,
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
-import { notifyNewEpisodes } from './notifications';
+import { notifyUpdates } from './notifications';
 
 async function refreshSimilar(
   titleId: number,
@@ -44,64 +44,94 @@ export async function addTitleByUrl(
   return title;
 }
 
+let inFlight: Promise<UpdateResult> | null = null;
+let wantNotify = false;
+
 export async function checkAllTitlesForUpdates(options?: {
   notify?: boolean;
   concurrency?: number;
 }): Promise<UpdateResult> {
-  const notify = options?.notify ?? true;
+  wantNotify = wantNotify || (options?.notify ?? false);
+  if (inFlight) return inFlight;
+
   // Keep at 1 by default: AniTube rate-limits aggressive parallel refresh (HTTP 429).
   const concurrency = options?.concurrency ?? 1;
-  const all = await listTitles('all');
-  // Notify mainly for active lists (watching / planned / legacy ongoing)
-  const titles = all.filter((t) =>
-    ['watching', 'planned', 'ongoing', 'on_hold'].includes(t.status),
-  );
-  const result: UpdateResult = { checked: 0, updated: [], errors: [] };
 
-  let index = 0;
-  async function worker() {
-    while (index < titles.length) {
-      const currentIndex = index++;
-      const row = titles[currentIndex];
-      try {
-        const parsed = await fetchAnimeMetadata(row.anitube_url);
-        const previous = row.episodes_current;
-        const { increased, title } = await applyEpisodeUpdate(
-          row.id,
-          parsed.episodesCurrent,
-          parsed.episodesTotal,
-          parsed.name,
-          parsed.posterUrl,
-          parsed.genres,
-          parsed.newsId,
-        );
-        await refreshSimilar(row.id, parsed);
-        result.checked += 1;
-        if (increased) {
-          result.updated.push({ title, previous, current: parsed.episodesCurrent });
-          if (notify) {
-            await notifyNewEpisodes(title.name, parsed.episodesCurrent);
+  inFlight = (async () => {
+    try {
+      const all = await listTitles('all');
+      // Notify mainly for active lists (watching / planned / legacy ongoing)
+      const titles = all.filter((t) =>
+        ['watching', 'planned', 'ongoing', 'on_hold'].includes(t.status),
+      );
+      const result: UpdateResult = { checked: 0, updated: [], errors: [] };
+
+      let index = 0;
+      async function worker() {
+        while (index < titles.length) {
+          const currentIndex = index++;
+          const row = titles[currentIndex];
+          try {
+            const parsed = await fetchAnimeMetadata(row.anitube_url);
+            const previous = row.episodes_current;
+            const { increased, title } = await applyEpisodeUpdate(
+              row.id,
+              parsed.episodesCurrent,
+              parsed.episodesTotal,
+              parsed.name,
+              parsed.posterUrl,
+              parsed.genres,
+              parsed.newsId,
+            );
+            await refreshSimilar(row.id, parsed);
+            result.checked += 1;
+            if (increased) {
+              result.updated.push({
+                title,
+                previous,
+                current: parsed.episodesCurrent,
+              });
+            }
+          } catch (error) {
+            result.errors.push({
+              url: row.anitube_url,
+              name: row.name,
+              message: error instanceof Error ? error.message : String(error),
+            });
           }
         }
-      } catch (error) {
-        result.errors.push({
-          url: row.anitube_url,
-          name: row.name,
-          message: error instanceof Error ? error.message : String(error),
-        });
       }
-    }
-  }
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, titles.length || 1) }, () => worker()));
-  await healPlaceholderTitles();
-  if (result.errors.length) {
-    const fresh = await listTitles('all');
-    const byUrl = new Map(fresh.map((row) => [row.anitube_url, row.name]));
-    for (const err of result.errors) {
-      const healed = byUrl.get(err.url);
-      if (healed) err.name = healed;
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, titles.length || 1) }, () =>
+          worker(),
+        ),
+      );
+      await healPlaceholderTitles();
+      if (result.errors.length) {
+        const fresh = await listTitles('all');
+        const byUrl = new Map(fresh.map((row) => [row.anitube_url, row.name]));
+        for (const err of result.errors) {
+          const healed = byUrl.get(err.url);
+          if (healed) err.name = healed;
+        }
+      }
+
+      if (wantNotify && result.updated.length > 0) {
+        await notifyUpdates(
+          result.updated.map((u) => ({
+            name: u.title.name,
+            episodesCurrent: u.current,
+          })),
+        );
+      }
+
+      return result;
+    } finally {
+      inFlight = null;
+      wantNotify = false;
     }
-  }
-  return result;
+  })();
+
+  return inFlight;
 }

@@ -25,23 +25,6 @@ export async function ensureNotificationPermissions(): Promise<boolean> {
   }
 }
 
-export async function notifyNewEpisodes(
-  title: string,
-  episodesCurrent: number,
-): Promise<void> {
-  const granted = await ensureNotificationPermissions();
-  if (!granted) return;
-
-  await Notifications.scheduleNotificationAsync({
-    content: {
-      title: 'Нова серія на AniTube',
-      body: `${title}: зараз ${episodesCurrent}`,
-      data: { title },
-    },
-    trigger: null,
-  });
-}
-
 export async function notifyUpdates(updates: UpdateNotice[]): Promise<void> {
   const content = buildUpdateNotificationContent(updates);
   if (!content) return;
