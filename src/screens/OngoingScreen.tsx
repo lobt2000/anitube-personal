@@ -87,7 +87,7 @@ export function OngoingScreen() {
     setErrors([]);
     setStatusText('Перевіряю оновлення…');
     try {
-      const result = await checkAllTitlesForUpdates({ notify: true });
+      const result = await checkAllTitlesForUpdates({ notify: false });
       await load();
       const total = result.checked + result.errors.length;
       if (result.updated.length && result.errors.length) {

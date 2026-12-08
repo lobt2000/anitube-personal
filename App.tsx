@@ -22,7 +22,7 @@ export default function App() {
         // Background fetch is best-effort on Android.
       }
       if (!cancelled) setReady(true);
-      void checkAllTitlesForUpdates({ notify: true }).catch(() => undefined);
+      void checkAllTitlesForUpdates({ notify: false }).catch(() => undefined);
     })().catch(() => {
       if (!cancelled) setReady(true);
     });

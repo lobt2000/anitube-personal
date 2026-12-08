@@ -1,5 +1,9 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
+import {
+  buildUpdateNotificationContent,
+  type UpdateNotice,
+} from './notificationContent';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -21,20 +25,21 @@ export async function ensureNotificationPermissions(): Promise<boolean> {
   }
 }
 
-export async function notifyNewEpisodes(
-  title: string,
-  episodesCurrent: number,
-): Promise<void> {
+export async function notifyUpdates(updates: UpdateNotice[]): Promise<void> {
+  const content = buildUpdateNotificationContent(updates);
+  if (!content) return;
+
   const granted = await ensureNotificationPermissions();
   if (!granted) return;
 
   await Notifications.scheduleNotificationAsync({
     content: {
-      title: 'Нова серія на AniTube',
-      body: `${title}: зараз ${episodesCurrent}`,
-      data: { title },
+      title: content.title,
+      body: content.body,
+      data: content.data,
     },
-    trigger: null,
+    // SDK 58: immediate delivery + Android channel via ChannelAwareTriggerInput
+    trigger: { channelId: 'updates' },
   });
 }
 
@@ -43,7 +48,8 @@ export async function configureAndroidChannel(): Promise<void> {
   try {
     await Notifications.setNotificationChannelAsync('updates', {
       name: 'Оновлення серій',
-      importance: Notifications.AndroidImportance?.DEFAULT ?? 5,
+      // AndroidImportance.DEFAULT === 3; numeric avoids import/namespace lint noise in Expo Go typings.
+      importance: 3,
     });
   } catch {
     // Expo Go rejects channel setup with a native null error. The list still loads.
