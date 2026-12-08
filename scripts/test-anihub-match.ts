@@ -50,4 +50,29 @@ const dis = pickConfidentMatch(
 assert.equal(dis?.item.id, 99);
 assert.equal(dis?.confidence, 'disambiguated');
 
+const typeDisambiguated = pickConfidentMatch(
+  'Shared title',
+  [
+    {
+      ...naruto,
+      id: 100,
+      title_ukrainian: 'Shared title',
+      title_original: null,
+      title_english: null,
+      type: 'tv',
+    },
+    {
+      ...ship,
+      id: 101,
+      title_ukrainian: 'Shared title',
+      title_original: null,
+      title_english: null,
+      type: 'movie',
+    },
+  ],
+  { type: 'ТБ' },
+);
+assert.equal(typeDisambiguated?.item.id, 100);
+assert.equal(typeDisambiguated?.confidence, 'disambiguated');
+
 console.log('anihub match tests passed');

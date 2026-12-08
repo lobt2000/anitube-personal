@@ -19,6 +19,7 @@ import {
   buildRecommendations,
   countHistorySources,
   enrichFromWatchHistory,
+  invalidateRecommendationsCache,
   loadCachedRecommendations,
   recommendationsFingerprint,
   saveRecommendationsCache,
@@ -111,7 +112,11 @@ export function ForYouScreen() {
   const startAniHubBatch = useCallback(() => {
     if (aniHubBatchStarted.current) return;
     aniHubBatchStarted.current = true;
-    void runAniHubMapBatch().catch(() => undefined);
+    void runAniHubMapBatch()
+      .then(({ mapped }) => {
+        if (mapped > 0) return invalidateRecommendationsCache();
+      })
+      .catch(() => undefined);
   }, []);
 
   const load = useCallback(async (forceRebuild: boolean) => {

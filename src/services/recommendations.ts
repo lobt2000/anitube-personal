@@ -673,6 +673,10 @@ export async function saveRecommendationsCache(
   await setSetting(RECS_CACHE_KEY, JSON.stringify(payload));
 }
 
+export async function invalidateRecommendationsCache(): Promise<void> {
+  await setSetting(RECS_CACHE_KEY, '');
+}
+
 export async function updateCachedRecommendations(
   items: Recommendation[],
 ): Promise<void> {

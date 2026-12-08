@@ -25,7 +25,24 @@ function exactHits(queryName: string, candidates: AniHubListItem[]): AniHubListI
 
 function normalizeType(t: string | null | undefined): string | null {
   if (!t) return null;
-  return t.trim().toLowerCase();
+  const normalized = t.trim().toLowerCase();
+  switch (normalized) {
+    case 'тб':
+    case 'tb':
+    case 'tv':
+      return 'tv';
+    case 'повнометражне':
+    case 'movie':
+      return 'movie';
+    case 'короткометражне':
+      // AniHub has no reliable "short" type, so compare shorts as movies.
+      return 'movie';
+    case 'тб-спешл':
+    case 'special':
+      return 'special';
+    default:
+      return normalized;
+  }
 }
 
 export function pickConfidentMatch(
