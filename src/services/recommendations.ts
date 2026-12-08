@@ -1,6 +1,6 @@
 import { fetchAnimeMetadata } from '../anitube/fetch';
 import { getSimilar } from '../anihub/client';
-import { listMappedByAniHubIds, resolveAniHubId } from '../anihub/map';
+import { getAniHubMap, listMappedByAniHubIds } from '../anihub/map';
 import { catalogRowToEntry, listCatalog } from '../db/catalog';
 import {
   getDb,
@@ -476,13 +476,8 @@ export async function buildRecommendations(
       .filter((title) => isWatching(title.status) || isCompleted(title.status))
       .slice(0, 5);
     for (const source of anchorsForAniHub) {
-      const cat = catalogByUrl.get(source.anitube_url);
-      const anihubId = await resolveAniHubId({
-        anitubeUrl: source.anitube_url,
-        name: source.name,
-        year: cat?.year ?? null,
-        type: cat?.animeType ?? null,
-      });
+      const mappedAnchor = await getAniHubMap(source.anitube_url);
+      const anihubId = mappedAnchor?.anihub_id;
       if (anihubId == null) continue;
 
       let similars: Awaited<ReturnType<typeof getSimilar>> = [];

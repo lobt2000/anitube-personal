@@ -108,15 +108,17 @@ export function ForYouScreen() {
     applyStatsBanner(stats, recs.length);
   };
 
+  const startAniHubBatch = useCallback(() => {
+    if (aniHubBatchStarted.current) return;
+    aniHubBatchStarted.current = true;
+    void runAniHubMapBatch().catch(() => undefined);
+  }, []);
+
   const load = useCallback(async (forceRebuild: boolean) => {
     setLoading(true);
     try {
       const boot = await ensureBundledCatalogImported();
       if (boot.imported) setInfo(boot.reason);
-      if (!aniHubBatchStarted.current) {
-        aniHubBatchStarted.current = true;
-        void runAniHubMapBatch().catch(() => undefined);
-      }
 
       const stats = await countHistorySources();
       const fingerprint = recommendationsFingerprint(stats);
@@ -128,6 +130,7 @@ export function ForYouScreen() {
           setItems(cached.items);
           setFromCache(true);
           applyStatsBanner(stats, cached.items.length, cached.builtAt);
+          startAniHubBatch();
           return;
         }
       }
@@ -161,11 +164,12 @@ export function ForYouScreen() {
       }
 
       await persistAndShow(recs);
+      startAniHubBatch();
     } finally {
       setEnriching(false);
       setLoading(false);
     }
-  }, []);
+  }, [startAniHubBatch]);
 
   useEffect(() => {
     const t = setTimeout(() => void load(false), 0);
