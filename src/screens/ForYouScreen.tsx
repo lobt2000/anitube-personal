@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { runAniHubMapBatch } from '../anihub/map';
 import { TitleCard } from '../components/TitleCard';
 import { hideRecommendation } from '../db/database';
 import { useAppNav } from '../navigation/AppShell';
@@ -72,6 +73,7 @@ function formatBuiltAt(iso: string): string {
 
 export function ForYouScreen() {
   const { openWatch } = useAppNav();
+  const aniHubBatchStarted = useRef(false);
   const [items, setItems] = useState<Recommendation[]>([]);
   const [loading, setLoading] = useState(true);
   const [enriching, setEnriching] = useState(false);
@@ -111,6 +113,10 @@ export function ForYouScreen() {
     try {
       const boot = await ensureBundledCatalogImported();
       if (boot.imported) setInfo(boot.reason);
+      if (!aniHubBatchStarted.current) {
+        aniHubBatchStarted.current = true;
+        void runAniHubMapBatch().catch(() => undefined);
+      }
 
       const stats = await countHistorySources();
       const fingerprint = recommendationsFingerprint(stats);

@@ -1,4 +1,6 @@
 import { fetchAnimeMetadata } from '../anitube/fetch';
+import { getSimilar } from '../anihub/client';
+import { listMappedByAniHubIds, resolveAniHubId } from '../anihub/map';
 import { catalogRowToEntry, listCatalog } from '../db/catalog';
 import {
   getDb,
@@ -466,6 +468,88 @@ export async function buildRecommendations(
         `AniTube схоже з «${source.name}»`,
       );
     }
+  }
+
+  // Optional AniHub similar boost (mapped titles only)
+  try {
+    const anchorsForAniHub = history
+      .filter((title) => isWatching(title.status) || isCompleted(title.status))
+      .slice(0, 5);
+    for (const source of anchorsForAniHub) {
+      const cat = catalogByUrl.get(source.anitube_url);
+      const anihubId = await resolveAniHubId({
+        anitubeUrl: source.anitube_url,
+        name: source.name,
+        year: cat?.year ?? null,
+        type: cat?.animeType ?? null,
+      });
+      if (anihubId == null) continue;
+
+      let similars: Awaited<ReturnType<typeof getSimilar>> = [];
+      try {
+        similars = await getSimilar(anihubId);
+      } catch {
+        continue;
+      }
+
+      const mapped = await listMappedByAniHubIds(similars.map((item) => item.id));
+      for (const sim of similars) {
+        const relatedUrl = mapped.get(sim.id);
+        if (!relatedUrl) continue;
+        if (tracked.has(relatedUrl) || hidden.has(relatedUrl)) continue;
+
+        const boost = isWatching(source.status) ? 4 : 3;
+        const existing = scoredMap.get(relatedUrl);
+        if (existing) {
+          existing.score += boost;
+          existing.sources = [
+            { name: source.name, contrib: boost },
+            ...existing.sources,
+          ]
+            .sort((a, b) => b.contrib - a.contrib)
+            .slice(0, MAX_REASON_SOURCES);
+        } else {
+          const fromCatalog = catalogByUrl.get(relatedUrl);
+          scoredMap.set(relatedUrl, {
+            entry: fromCatalog ?? {
+              newsId: null,
+              url: relatedUrl,
+              name:
+                sim.title_ukrainian ??
+                sim.title_original ??
+                sim.title_english ??
+                relatedUrl,
+              posterUrl: sim.poster_url ?? null,
+              year: sim.year,
+              episodesCurrent: 0,
+              episodesTotal: sim.episodes_count,
+              completion: 'unknown',
+              categories: [],
+              translations: [],
+              voiceActors: [],
+              rating: null,
+              ratingCount: null,
+              description: null,
+              ageRating: null,
+              animeType: sim.type,
+              dubSubLabel: null,
+              lastListNote: null,
+              scrapedAt: new Date().toISOString(),
+            },
+            score: boost,
+            sources: [{ name: source.name, contrib: boost }],
+            sharedGenres: [],
+            sharedTranslations: [],
+          });
+        }
+        similarNotes.set(
+          relatedUrl,
+          `AniHub схоже з «${source.name}»`,
+        );
+      }
+    }
+  } catch {
+    // AniHub enrichment is optional; keep AniTube recommendations intact.
   }
 
   const ranked = [...scoredMap.values()].sort(
