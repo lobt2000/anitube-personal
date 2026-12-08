@@ -40,5 +40,8 @@ yarn-error.*
 /ios
 /android
 
+# local git worktrees
+.worktrees/
+
 # catalog crawl checkpoint (resume state)
 /data/crawl-checkpoint.json
