@@ -125,8 +125,15 @@ export type AniHubMatchConfidence = 'exact' | 'disambiguated';
 export interface AniHubMapRow {
   anitube_url: string;
   anihub_id: number | null;
+  mal_id: number | null;
   matched_name: string | null;
   confidence: AniHubMatchConfidence | null;
+  description: string | null;
+  banner_url: string | null;
+  poster_url: string | null;
+  genres_json: string | null;
+  has_ukrainian_dub: number | null;
+  meta_updated_at: string | null;
   last_attempt_at: string | null;
   updated_at: string;
 }
@@ -134,12 +141,17 @@ export interface AniHubMapRow {
 /** Subset of AniHub `/anime` list/detail fields used by the app */
 export interface AniHubListItem {
   id: number;
+  mal_id: number | null;
   title_ukrainian: string | null;
   title_original: string | null;
   title_english: string | null;
   type: string | null;
   year: number | null;
   poster_url: string | null;
+  banner_url: string | null;
+  description: string | null;
+  genres: string[];
+  has_ukrainian_dub: boolean | null;
   episodes_count: number | null;
 }
 

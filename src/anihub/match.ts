@@ -48,8 +48,13 @@ function normalizeType(t: string | null | undefined): string | null {
 export function pickConfidentMatch(
   queryName: string,
   candidates: AniHubListItem[],
-  hints?: { year?: number | null; type?: string | null },
+  hints?: { year?: number | null; type?: string | null; malId?: number | null },
 ): { item: AniHubListItem; confidence: AniHubMatchConfidence } | null {
+  if (hints?.malId != null) {
+    const byMal = candidates.filter((c) => c.mal_id === hints.malId);
+    if (byMal.length === 1) return { item: byMal[0], confidence: 'exact' };
+  }
+
   const hits = exactHits(queryName, candidates);
   if (hits.length === 1) return { item: hits[0], confidence: 'exact' };
   if (hits.length === 0) return null;

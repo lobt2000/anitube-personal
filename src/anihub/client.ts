@@ -36,17 +36,29 @@ async function waitForSlot(): Promise<void> {
   await next;
 }
 
+function asGenres(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map(String).map((g) => g.trim()).filter(Boolean);
+}
+
 function asListItem(raw: Record<string, unknown>): AniHubListItem | null {
   const id = Number(raw.id);
   if (!Number.isFinite(id)) return null;
+  const malRaw = raw.mal_id == null ? null : Number(raw.mal_id);
   return {
     id,
+    mal_id: malRaw != null && Number.isFinite(malRaw) ? malRaw : null,
     title_ukrainian: raw.title_ukrainian != null ? String(raw.title_ukrainian) : null,
     title_original: raw.title_original != null ? String(raw.title_original) : null,
     title_english: raw.title_english != null ? String(raw.title_english) : null,
     type: raw.type != null ? String(raw.type) : null,
     year: raw.year == null ? null : Number(raw.year),
     poster_url: raw.poster_url != null ? String(raw.poster_url) : null,
+    banner_url: raw.banner_url != null ? String(raw.banner_url) : null,
+    description: raw.description != null ? String(raw.description) : null,
+    genres: asGenres(raw.genres),
+    has_ukrainian_dub:
+      typeof raw.has_ukrainian_dub === 'boolean' ? raw.has_ukrainian_dub : null,
     episodes_count: raw.episodes_count == null ? null : Number(raw.episodes_count),
   };
 }

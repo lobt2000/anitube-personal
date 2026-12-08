@@ -113,8 +113,8 @@ export function ForYouScreen() {
     if (aniHubBatchStarted.current) return;
     aniHubBatchStarted.current = true;
     void runAniHubMapBatch()
-      .then(({ mapped }) => {
-        if (mapped > 0) return invalidateRecommendationsCache();
+      .then(({ mapped, enriched }) => {
+        if (mapped > 0 || enriched > 0) return invalidateRecommendationsCache();
       })
       .catch(() => undefined);
   }, []);
@@ -373,6 +373,7 @@ export function ForYouScreen() {
                 name={item.name}
                 posterUrl={item.posterUrl}
                 subtitle={busy ? 'Зачекайте…' : item.reason}
+                badge={item.hasUkrainianDub ? 'UA' : null}
                 onPress={() => void addAndOpen(item)}
               />
               <View style={styles.actions}>

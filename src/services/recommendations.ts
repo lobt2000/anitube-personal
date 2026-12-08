@@ -1,6 +1,6 @@
 import { fetchAnimeMetadata } from '../anitube/fetch';
 import { getSimilar } from '../anihub/client';
-import { getAniHubMap, listMappedByAniHubIds } from '../anihub/map';
+import { getAniHubMap, listAniHubMapsByUrls, listMappedByAniHubIds } from '../anihub/map';
 import { catalogRowToEntry, listCatalog } from '../db/catalog';
 import {
   getDb,
@@ -26,6 +26,9 @@ export type Recommendation = {
   completion: CatalogCompletion;
   year: number | null;
   rating: number | null;
+  hasUkrainianDub?: boolean;
+  description?: string | null;
+  bannerUrl?: string | null;
 };
 
 const RECS_CACHE_KEY = 'recommendations_cache_v1';
@@ -359,18 +362,36 @@ function applyDiversity(scored: Scored[], limit: number): Scored[] {
   return picked;
 }
 
-function toRecommendation(s: Scored, similarNote?: string): Recommendation {
+function toRecommendation(
+  s: Scored,
+  similarNote?: string,
+  extra?: {
+    posterUrl?: string | null;
+    hasUkrainianDub?: boolean;
+    description?: string | null;
+    bannerUrl?: string | null;
+    categories?: string[];
+  },
+): Recommendation {
+  const categories =
+    extra?.categories?.length ? extra.categories : s.entry.categories;
   return {
     url: s.entry.url,
     name: s.entry.name,
-    posterUrl: s.entry.posterUrl,
+    posterUrl: extra?.posterUrl || s.entry.posterUrl,
     score: s.score,
-    reason: formatReason(s, similarNote),
-    categories: s.entry.categories,
+    reason: formatReason(
+      { ...s, entry: { ...s.entry, categories } },
+      similarNote,
+    ),
+    categories,
     animeType: s.entry.animeType,
     completion: s.entry.completion,
     year: s.entry.year,
     rating: s.entry.rating,
+    hasUkrainianDub: extra?.hasUkrainianDub,
+    description: extra?.description ?? s.entry.description,
+    bannerUrl: extra?.bannerUrl ?? null,
   };
 }
 
@@ -588,9 +609,27 @@ export async function buildRecommendations(
       b.score - a.score || a.entry.name.localeCompare(b.entry.name, 'uk'),
   );
 
-  return applyDiversity(ranked, limit).map((s) =>
-    toRecommendation(s, similarNotes.get(s.entry.url)),
-  );
+  const picked = applyDiversity(ranked, limit);
+  const maps = await listAniHubMapsByUrls(picked.map((s) => s.entry.url));
+  return picked.map((s) => {
+    const map = maps.get(s.entry.url);
+    let genres: string[] = [];
+    if (map?.genres_json) {
+      try {
+        const parsed = JSON.parse(map.genres_json) as unknown;
+        if (Array.isArray(parsed)) genres = parsed.map(String);
+      } catch {
+        genres = [];
+      }
+    }
+    return toRecommendation(s, similarNotes.get(s.entry.url), {
+      posterUrl: s.entry.posterUrl || map?.poster_url || null,
+      hasUkrainianDub: map?.has_ukrainian_dub === 1,
+      description: s.entry.description || map?.description || null,
+      bannerUrl: map?.banner_url ?? null,
+      categories: s.entry.categories.length ? s.entry.categories : genres,
+    });
+  });
 }
 
 /** Exported for diagnostics */
