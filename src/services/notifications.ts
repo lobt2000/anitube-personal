@@ -48,7 +48,8 @@ export async function configureAndroidChannel(): Promise<void> {
   try {
     await Notifications.setNotificationChannelAsync('updates', {
       name: 'Оновлення серій',
-      importance: Notifications.AndroidImportance?.DEFAULT ?? 5,
+      // AndroidImportance.DEFAULT === 3; numeric avoids import/namespace lint noise in Expo Go typings.
+      importance: 3,
     });
   } catch {
     // Expo Go rejects channel setup with a native null error. The list still loads.
