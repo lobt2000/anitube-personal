@@ -119,3 +119,26 @@ export interface CatalogMeta {
   entry_count: number;
   catalog_version: string | null;
 }
+
+export type AniHubMatchConfidence = 'exact' | 'disambiguated';
+
+export interface AniHubMapRow {
+  anitube_url: string;
+  anihub_id: number | null;
+  matched_name: string | null;
+  confidence: AniHubMatchConfidence | null;
+  last_attempt_at: string | null;
+  updated_at: string;
+}
+
+/** Subset of AniHub `/anime` list/detail fields used by the app */
+export interface AniHubListItem {
+  id: number;
+  title_ukrainian: string | null;
+  title_original: string | null;
+  title_english: string | null;
+  type: string | null;
+  year: number | null;
+  poster_url: string | null;
+  episodes_count: number | null;
+}
