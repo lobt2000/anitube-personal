@@ -6,7 +6,7 @@ import { USER_AGENT } from '../anitube/constants';
 import { colors, spacing } from '../theme';
 
 type Props = {
-  titleId: number;
+  titleId: number | null;
   url: string;
   name: string;
   onBack: () => void;
@@ -16,6 +16,7 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (titleId == null) return;
     void (async () => {
       await markTitleSeen(titleId);
       await addHistory(titleId, 'opened');

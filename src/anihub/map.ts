@@ -7,49 +7,20 @@ import type {
 } from '../db/types';
 import { getAnime, searchAnime } from './client';
 import { BATCH_LIMIT, MAP_COOLDOWN_DAYS } from './constants';
+import { applyAniHubMapMigrations } from './mapSchema';
 import { pickConfidentMatch } from './match';
 
-let schemaReady = false;
+export { applyAniHubMapMigrations } from './mapSchema';
 
-const META_COLUMNS: [string, string][] = [
-  ['mal_id', 'INTEGER'],
-  ['description', 'TEXT'],
-  ['banner_url', 'TEXT'],
-  ['poster_url', 'TEXT'],
-  ['genres_json', 'TEXT'],
-  ['has_ukrainian_dub', 'INTEGER'],
-  ['meta_updated_at', 'TEXT'],
-];
+let schemaReady = false;
 
 export async function ensureAniHubMapSchema(): Promise<void> {
   if (schemaReady) return;
   const db = await getDb();
-  await db.execAsync(`
-    CREATE TABLE IF NOT EXISTS anihub_map (
-      anitube_url TEXT PRIMARY KEY NOT NULL,
-      anihub_id INTEGER,
-      mal_id INTEGER,
-      matched_name TEXT,
-      confidence TEXT,
-      description TEXT,
-      banner_url TEXT,
-      poster_url TEXT,
-      genres_json TEXT,
-      has_ukrainian_dub INTEGER,
-      meta_updated_at TEXT,
-      last_attempt_at TEXT,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_anihub_map_anihub_id ON anihub_map(anihub_id);
-    CREATE INDEX IF NOT EXISTS idx_anihub_map_mal_id ON anihub_map(mal_id);
-  `);
-  const cols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(anihub_map)');
-  const names = new Set(cols.map((c) => c.name));
-  for (const [col, typ] of META_COLUMNS) {
-    if (!names.has(col)) {
-      await db.execAsync(`ALTER TABLE anihub_map ADD COLUMN ${col} ${typ}`);
-    }
-  }
+  await applyAniHubMapMigrations({
+    execAsync: (sql) => db.execAsync(sql),
+    getAllAsync: <T>(sql: string) => db.getAllAsync<T>(sql),
+  });
   schemaReady = true;
 }
 

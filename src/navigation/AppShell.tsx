@@ -9,7 +9,7 @@ import { AccountScreen } from '../screens/AccountScreen';
 import { WatchScreen } from '../screens/WatchScreen';
 import { colors, spacing } from '../theme';
 
-export type WatchTarget = { titleId: number; url: string; name: string };
+export type WatchTarget = { titleId: number | null; url: string; name: string };
 
 type TabKey = 'ongoing' | 'add' | 'foryou' | 'history' | 'account';
 

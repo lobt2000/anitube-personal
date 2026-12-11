@@ -610,7 +610,12 @@ export async function buildRecommendations(
   );
 
   const picked = applyDiversity(ranked, limit);
-  const maps = await listAniHubMapsByUrls(picked.map((s) => s.entry.url));
+  let maps: Awaited<ReturnType<typeof listAniHubMapsByUrls>> = new Map();
+  try {
+    maps = await listAniHubMapsByUrls(picked.map((s) => s.entry.url));
+  } catch {
+    // Map enrich is optional — never block catalog recommendations.
+  }
   return picked.map((s) => {
     const map = maps.get(s.entry.url);
     let genres: string[] = [];

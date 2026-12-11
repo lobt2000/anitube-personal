@@ -170,6 +170,12 @@ export function ForYouScreen() {
 
       await persistAndShow(recs);
       startAniHubBatch();
+    } catch (error) {
+      setInfo(
+        error instanceof Error
+          ? `Помилка рекомендацій: ${error.message}`
+          : 'Помилка рекомендацій',
+      );
     } finally {
       setEnriching(false);
       setLoading(false);
@@ -219,15 +225,19 @@ export function ForYouScreen() {
     });
   };
 
-  const addAndOpen = async (item: Recommendation) => {
+  /** Preview only — do not add to any list. Use «В план» / «Дивлюсь» to track. */
+  const openPreview = (item: Recommendation) => {
+    openWatch({
+      titleId: null,
+      url: item.url,
+      name: item.name,
+    });
+  };
+
+  const addToPlanned = async (item: Recommendation) => {
     setBusyUrl(item.url);
     try {
-      const title = await addTitleByUrl(item.url);
-      openWatch({
-        titleId: title.id,
-        url: title.anitube_url,
-        name: title.name,
-      });
+      await addTitleByUrl(item.url, { status: 'planned' });
       await removeFromList(item.url);
     } catch (error) {
       Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
@@ -236,10 +246,15 @@ export function ForYouScreen() {
     }
   };
 
-  const addToPlanned = async (item: Recommendation) => {
+  const addWatchingAndOpen = async (item: Recommendation) => {
     setBusyUrl(item.url);
     try {
-      await addTitleByUrl(item.url, { status: 'planned' });
+      const title = await addTitleByUrl(item.url, { status: 'watching' });
+      openWatch({
+        titleId: title.id,
+        url: title.anitube_url,
+        name: title.name,
+      });
       await removeFromList(item.url);
     } catch (error) {
       Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
@@ -374,9 +389,16 @@ export function ForYouScreen() {
                 posterUrl={item.posterUrl}
                 subtitle={busy ? 'Зачекайте…' : item.reason}
                 badge={item.hasUkrainianDub ? 'UA' : null}
-                onPress={() => void addAndOpen(item)}
+                onPress={() => openPreview(item)}
               />
               <View style={styles.actions}>
+                <Pressable
+                  style={[styles.actionBtn, busy && styles.disabled]}
+                  disabled={busy}
+                  onPress={() => void addWatchingAndOpen(item)}
+                >
+                  <Text style={styles.actionText}>Дивлюсь</Text>
+                </Pressable>
                 <Pressable
                   style={[styles.actionBtn, busy && styles.disabled]}
                   disabled={busy}

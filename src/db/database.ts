@@ -470,10 +470,17 @@ export async function addHistory(
 
 export async function listHistory(limit = 100): Promise<Array<HistoryRow & { name: string; poster_url: string | null; anitube_url: string }>> {
   const db = await getDb();
+  // One row per title: latest open/watch event only.
   return db.getAllAsync(
     `SELECT h.*, t.name, t.poster_url, t.anitube_url
      FROM history h
      JOIN titles t ON t.id = h.title_id
+     WHERE h.id = (
+       SELECT h2.id FROM history h2
+       WHERE h2.title_id = h.title_id
+       ORDER BY datetime(h2.at) DESC, h2.id DESC
+       LIMIT 1
+     )
      ORDER BY datetime(h.at) DESC
      LIMIT ?`,
     [limit],
