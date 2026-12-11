@@ -72,9 +72,14 @@ export async function checkAllTitlesForUpdates(options?: {
       );
 
       // AniHub airing schedule: check mapped titles that air soon first (optional).
-      const slots = await fetchAiringScheduleSafe();
-      const trackedAiring = await matchScheduleToTitles(slots, titles);
-      titles = prioritizeTitlesBySchedule(titles, trackedAiring);
+      let trackedAiring: Awaited<ReturnType<typeof matchScheduleToTitles>> = [];
+      try {
+        const slots = await fetchAiringScheduleSafe();
+        trackedAiring = await matchScheduleToTitles(slots, titles);
+        titles = prioritizeTitlesBySchedule(titles, trackedAiring);
+      } catch {
+        // Schema/API issues must not block AniTube list updates.
+      }
 
       const result: UpdateResult = { checked: 0, updated: [], errors: [] };
 

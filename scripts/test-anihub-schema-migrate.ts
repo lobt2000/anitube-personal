@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { applyAniHubMapMigrations } from '../src/anihub/mapSchema';
+import { applyAniHubMapMigrations } from '../src/anihub/mapSchema.ts';
 
 function wrap(db: DatabaseSync) {
   return {
