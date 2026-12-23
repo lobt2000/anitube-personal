@@ -1,4 +1,5 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { tapLight } from '../services/haptics';
 import { colors, spacing } from '../theme';
 
 type Props = {
@@ -18,12 +19,17 @@ export function EpisodeStepper({ watched, released, total, onChange, compact }: 
     (total ? ` / ${total}` : released ? ` / ${released}` : '') +
     (!compact && total && released && released < total ? ` · вийшло ${released}` : '');
 
+  const step = (delta: number) => {
+    tapLight();
+    onChange(watched + delta);
+  };
+
   return (
     <View style={styles.row}>
       <Pressable
         style={[styles.btn, watched <= 0 && styles.disabled]}
         disabled={watched <= 0}
-        onPress={() => onChange(watched - 1)}
+        onPress={() => step(-1)}
         hitSlop={8}
         accessibilityLabel="Попередня серія"
       >
@@ -35,7 +41,7 @@ export function EpisodeStepper({ watched, released, total, onChange, compact }: 
       <Pressable
         style={[styles.btn, !canInc && styles.disabled]}
         disabled={!canInc}
-        onPress={() => onChange(watched + 1)}
+        onPress={() => step(1)}
         hitSlop={8}
         accessibilityLabel="Наступна серія"
       >

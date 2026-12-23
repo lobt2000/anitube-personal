@@ -18,6 +18,7 @@ import {
 import { exportBackup, importBackup } from '../services/backup';
 import { syncCatalogIncremental } from '../services/catalogSync';
 import { useListImport } from '../hooks/useListImport';
+import { success } from '../services/haptics';
 import { colors, spacing } from '../theme';
 
 export function AccountScreen() {
@@ -31,7 +32,11 @@ export function AccountScreen() {
     startImport,
     startLogin,
     webView,
-  } = useListImport();
+  } = useListImport({
+    onFinished: (n) => {
+      if (n > 0) success();
+    },
+  });
   const usernameRef = useRef('');
 
   useEffect(() => {

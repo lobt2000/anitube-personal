@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useListImport } from '../hooks/useListImport';
 import { useOnboarding } from '../onboarding/OnboardingContext';
+import { success } from '../services/haptics';
 import { ensureNotificationPermissions } from '../services/notifications';
 import { colors, spacing } from '../theme';
 
@@ -25,6 +26,7 @@ export function WelcomeScreen() {
         // User already left via «Почати з нуля»; ignore a late finish.
         if (leftImportRef.current) return;
         if (n > 0) {
+          success();
           setNothingFound(false);
           setImportedCount(n);
           setOpenAdd(false);

@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { EmptyState } from '../components/EmptyState';
 import { SortSheet } from '../components/SortSheet';
+import { SwipeableTitleRow } from '../components/SwipeableTitleRow';
 import { TitleActionsSheet } from '../components/TitleActionsSheet';
 import { TitleCard } from '../components/TitleCard';
 import { STATUS_LABELS } from '../anitube/lists';
@@ -25,6 +26,7 @@ import {
   healPlaceholderTitles,
   listContinueWatching,
   listTitles,
+  markTitleSeen,
   setNotifyMuted,
   setSetting,
   setTitleStatus,
@@ -34,6 +36,7 @@ import type { TitleRow, TitleStatus } from '../db/types';
 import { DEFAULT_LIST_SORT, parseListSort, type ListSort } from '../lib/listSort';
 import { formatCheckedAgo } from '../lib/relativeTime';
 import { openWatch } from '../navigation/watch';
+import { selection, tapLight } from '../services/haptics';
 import { checkAllTitlesForUpdates, type UpdateResult } from '../services/updater';
 import { colors, spacing } from '../theme';
 
@@ -200,6 +203,7 @@ export function OngoingScreen() {
 
   const selectFilter = (next: Filter) => {
     if (next === filter) return;
+    selection();
     setLoading(true);
     setFilter(next);
   };
@@ -242,6 +246,23 @@ export function OngoingScreen() {
       url: item.anitube_url,
       name: item.name,
     });
+  };
+
+  const patchRow = (id: number, patch: Partial<TitleRow>) => {
+    setTitles((rows) => rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  // Swipes patch the row in place; re-sorting and filtering wait for the next reload.
+  const incrementEpisode = async (item: TitleRow) => {
+    tapLight();
+    const watched_episode = await setWatchedEpisode(item.id, item.watched_episode + 1);
+    patchRow(item.id, { watched_episode });
+  };
+
+  const markSeen = async (item: TitleRow) => {
+    tapLight();
+    await markTitleSeen(item.id);
+    patchRow(item.id, { has_unread: 0 });
   };
 
   /** Apply a change, then refresh both the list and the open sheet. */
@@ -367,14 +388,20 @@ export function OngoingScreen() {
             )
           }
           renderItem={({ item }) => (
-            <TitleCard
-              name={item.name}
-              posterUrl={item.poster_url}
-              subtitle={subtitleFor(item)}
-              badge={item.has_unread ? 'NEW' : null}
-              onPress={() => openTitle(item)}
-              onLongPress={() => setSheetTitle(item)}
-            />
+            <SwipeableTitleRow
+              title={item}
+              onIncrement={() => void incrementEpisode(item)}
+              onMarkSeen={() => void markSeen(item)}
+            >
+              <TitleCard
+                name={item.name}
+                posterUrl={item.poster_url}
+                subtitle={subtitleFor(item)}
+                badge={item.has_unread ? 'NEW' : null}
+                onPress={() => openTitle(item)}
+                onLongPress={() => setSheetTitle(item)}
+              />
+            </SwipeableTitleRow>
           )}
           ItemSeparatorComponent={Separator}
         />
@@ -390,12 +417,13 @@ export function OngoingScreen() {
       <TitleActionsSheet
         title={sheetTitle}
         onClose={() => setSheetTitle(null)}
-        onSetStatus={(status) =>
+        onSetStatus={(status) => {
+          if (status !== sheetTitle?.status) selection();
           void updateSheet(async (t) => {
             await setTitleStatus(t.id, status);
             return { status };
-          })
-        }
+          });
+        }}
         onToggleMute={() =>
           void updateSheet(async (t) => {
             const muted = !t.notify_muted;
