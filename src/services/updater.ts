@@ -4,6 +4,7 @@ import {
   matchScheduleToTitles,
   prioritizeTitlesBySchedule,
   reminderCandidates,
+  type TrackedAiring,
 } from '../anihub/schedule';
 import {
   applyEpisodeUpdate,
@@ -58,9 +59,14 @@ export async function checkAllTitlesForUpdates(options?: {
       let titles = all.filter((t) => ACTIVE_STATUSES.has(t.status));
 
       // AniHub airing schedule: check mapped titles that air soon first (optional).
-      const slots = await fetchAiringScheduleSafe();
-      const trackedAiring = await matchScheduleToTitles(slots, titles);
-      titles = prioritizeTitlesBySchedule(titles, trackedAiring);
+      let trackedAiring: TrackedAiring[] = [];
+      try {
+        const slots = await fetchAiringScheduleSafe();
+        trackedAiring = await matchScheduleToTitles(slots, titles);
+        titles = prioritizeTitlesBySchedule(titles, trackedAiring);
+      } catch {
+        // Schema/API issues must not block AniTube list updates.
+      }
 
       const result: UpdateResult = { checked: 0, updated: [], errors: [] };
 
@@ -105,7 +111,11 @@ export async function checkAllTitlesForUpdates(options?: {
           worker(),
         ),
       );
-      await healPlaceholderTitles();
+      try {
+        await healPlaceholderTitles();
+      } catch {
+        // Cosmetic name fix-up must not discard the scan results / notifications.
+      }
       if (result.errors.length) {
         const fresh = await listTitles('all');
         const byUrl = new Map(fresh.map((row) => [row.anitube_url, row.name]));
