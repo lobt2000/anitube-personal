@@ -8,6 +8,7 @@ import {
   View,
   Alert,
 } from 'react-native';
+import { router } from 'expo-router';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
 import {
@@ -645,6 +646,14 @@ export function AccountScreen() {
 
   return (
     <View style={styles.container}>
+      <Pressable
+        style={styles.historyRow}
+        onPress={() => router.push('/history')}
+        accessibilityRole="button"
+      >
+        <Text style={styles.historyRowText}>Історія переглядів ›</Text>
+      </Pressable>
+
       <Text style={styles.hint}>
         Увійдіть на AniTube у вікні нижче, переконайтесь що нік правильний, потім «Імпортувати
         списки». Імпорт читає всі сторінки: Переглядаю / Заплановано / Переглянуто / Відкладено /
@@ -756,6 +765,20 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.bg,
     padding: spacing.lg,
+  },
+  historyRow: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+    marginBottom: spacing.md,
+  },
+  historyRowText: {
+    color: colors.text,
+    fontWeight: '700',
+    fontSize: 13,
   },
   hint: {
     color: colors.textMuted,
