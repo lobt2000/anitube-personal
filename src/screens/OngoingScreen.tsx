@@ -1,5 +1,6 @@
-import { useFocusEffect } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { router, useFocusEffect, useNavigation } from 'expo-router';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -11,19 +12,27 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { EmptyState } from '../components/EmptyState';
+import { SortSheet } from '../components/SortSheet';
 import { TitleActionsSheet } from '../components/TitleActionsSheet';
 import { TitleCard } from '../components/TitleCard';
 import { STATUS_LABELS } from '../anitube/lists';
 import {
+  countTitles,
   deleteTitle,
+  getLastUpdateCheckAt,
+  getSetting,
   healPlaceholderTitles,
   listContinueWatching,
   listTitles,
   setNotifyMuted,
+  setSetting,
   setTitleStatus,
   setWatchedEpisode,
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
+import { DEFAULT_LIST_SORT, parseListSort, type ListSort } from '../lib/listSort';
+import { formatCheckedAgo } from '../lib/relativeTime';
 import { openWatch } from '../navigation/watch';
 import { checkAllTitlesForUpdates, type UpdateResult } from '../services/updater';
 import { colors, spacing } from '../theme';
@@ -59,8 +68,18 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: 'all', label: 'Усі' },
 ];
 
-function fetchList(filter: Filter): Promise<TitleRow[]> {
-  return filter === 'continue' ? listContinueWatching() : listTitles(filter);
+function fetchList(filter: Filter, sort: ListSort): Promise<TitleRow[]> {
+  return filter === 'continue' ? listContinueWatching(sort) : listTitles(filter, sort);
+}
+
+/** Everything the screen reads from the database, fetched together. */
+async function readScreen(filter: Filter, sort: ListSort) {
+  const [rows, total, lastCheck] = await Promise.all([
+    fetchList(filter, sort),
+    countTitles(),
+    getLastUpdateCheckAt(),
+  ]);
+  return { rows, total, checkedAgo: formatCheckedAgo(lastCheck, Date.now()) };
 }
 
 function subtitleFor(item: TitleRow): string {
@@ -83,6 +102,29 @@ let healOnce: Promise<unknown> | null = null;
 
 const Separator = () => <View style={{ height: spacing.sm }} />;
 
+function HeaderButtons({ onSort }: { onSort: () => void }) {
+  return (
+    <View style={styles.headerButtons}>
+      <Pressable
+        onPress={onSort}
+        accessibilityLabel="Сортування"
+        accessibilityRole="button"
+        hitSlop={12}
+      >
+        <Ionicons name="swap-vertical" size={28} color={colors.text} />
+      </Pressable>
+      <Pressable
+        onPress={() => router.push('/add')}
+        accessibilityLabel="Додати тайтл"
+        accessibilityRole="button"
+        hitSlop={12}
+      >
+        <Ionicons name="add" size={28} color={colors.text} />
+      </Pressable>
+    </View>
+  );
+}
+
 export function OngoingScreen() {
   const [filter, setFilter] = useState<Filter>('watching');
   const [titles, setTitles] = useState<TitleRow[]>([]);
@@ -93,9 +135,42 @@ export function OngoingScreen() {
   const [errors, setErrors] = useState<UpdateResult['errors']>([]);
   const [sheetTitle, setSheetTitle] = useState<TitleRow | null>(null);
 
+  /** null until the saved order is read, so the list is never fetched in the wrong one. */
+  const [sort, setSort] = useState<ListSort | null>(null);
+  const [sortOpen, setSortOpen] = useState(false);
+  const [totalCount, setTotalCount] = useState(0);
+  const [checkedAgo, setCheckedAgo] = useState<string | null>(null);
+  const navigation = useNavigation();
+
+  // Latest filter and sort for reloads that finish late (pull-to-refresh can take a while).
+  const current = useRef({ filter, sort });
+  useEffect(() => {
+    current.current = { filter, sort };
+  }, [filter, sort]);
+
+  useEffect(() => {
+    void getSetting('list_sort')
+      .then(parseListSort)
+      .catch(() => DEFAULT_LIST_SORT)
+      .then(setSort);
+  }, []);
+
+  useLayoutEffect(() => {
+    navigation.setOptions({
+      headerRight: () => <HeaderButtons onSort={() => setSortOpen(true)} />,
+    });
+  }, [navigation]);
+
+  const apply = useCallback((data: Awaited<ReturnType<typeof readScreen>>) => {
+    setTitles(data.rows);
+    setTotalCount(data.total);
+    setCheckedAgo(data.checkedAgo);
+  }, []);
+
   const load = useCallback(async () => {
-    setTitles(await fetchList(filter));
-  }, [filter]);
+    const { filter, sort } = current.current;
+    if (sort) apply(await readScreen(filter, sort));
+  }, [apply]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -103,23 +178,24 @@ export function OngoingScreen() {
     return titles.filter((item) => item.name.toLowerCase().includes(q));
   }, [query, titles]);
 
-  // Reload on focus (e.g. back from the player: NEW badge + progress) and on filter change.
+  // Reload on focus (e.g. back from the player: NEW badge + progress) and on filter or sort change.
   useFocusEffect(
     useCallback(() => {
+      if (!sort) return;
       let cancelled = false;
       healOnce ??= healPlaceholderTitles().catch(() => 0);
       void healOnce
-        .then(() => fetchList(filter))
-        .then((rows) => {
+        .then(() => readScreen(filter, sort))
+        .then((data) => {
           // Ignore a slow response for a filter the user already left.
           if (cancelled) return;
-          setTitles(rows);
+          apply(data);
           setLoading(false);
         });
       return () => {
         cancelled = true;
       };
-    }, [filter]),
+    }, [filter, sort, apply]),
   );
 
   const selectFilter = (next: Filter) => {
@@ -151,6 +227,12 @@ export function OngoingScreen() {
     } finally {
       setRefreshing(false);
     }
+  };
+
+  const selectSort = (next: ListSort) => {
+    setSortOpen(false);
+    setSort(next);
+    void setSetting('list_sort', next);
   };
 
   // WatchScreen marks the title seen; the list reloads when this tab regains focus.
@@ -242,6 +324,8 @@ export function OngoingScreen() {
         style={styles.search}
       />
 
+      {checkedAgo ? <Text style={styles.checkedAgo}>{checkedAgo}</Text> : null}
+
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator color={colors.accent} />
@@ -260,13 +344,27 @@ export function OngoingScreen() {
             />
           }
           ListEmptyComponent={
-            <Text style={styles.empty}>
-              {query.trim()
-                ? 'Нічого не знайдено в цьому списку.'
-                : filter === 'continue'
-                  ? 'Немає непереглянутих серій. Відмічайте прогрес у плеєрі або довгим натисканням на тайтл.'
-                  : 'Порожньо для цього статусу. Імпортуйте списки з вкладки «Акаунт» або додайте тайтл вручну.'}
-            </Text>
+            query.trim() ? (
+              <Text style={styles.empty}>Нічого не знайдено в цьому списку.</Text>
+            ) : totalCount === 0 ? (
+              <EmptyState
+                icon="albums-outline"
+                title="Ще нічого немає"
+                actions={[
+                  { label: 'Імпортувати з AniTube', onPress: () => router.navigate('/account') },
+                  { label: 'Додати тайтл', onPress: () => router.push('/add') },
+                ]}
+              />
+            ) : (
+              <EmptyState
+                icon="albums-outline"
+                title={
+                  filter === 'continue'
+                    ? 'Немає непереглянутих серій. Відмічайте прогрес у плеєрі або довгим натисканням на тайтл.'
+                    : 'Порожньо для цього статусу. Імпортуйте списки з вкладки «Акаунт» або додайте тайтл вручну.'
+                }
+              />
+            )
           }
           renderItem={({ item }) => (
             <TitleCard
@@ -281,6 +379,13 @@ export function OngoingScreen() {
           ItemSeparatorComponent={Separator}
         />
       )}
+
+      <SortSheet
+        visible={sortOpen}
+        value={sort ?? DEFAULT_LIST_SORT}
+        onSelect={selectSort}
+        onClose={() => setSortOpen(false)}
+      />
 
       <TitleActionsSheet
         title={sheetTitle}
@@ -358,6 +463,17 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
     fontSize: 15,
     flexShrink: 0,
+  },
+  headerButtons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.lg,
+    marginRight: spacing.lg,
+  },
+  checkedAgo: {
+    color: colors.textMuted,
+    fontSize: 12,
+    marginBottom: spacing.sm,
   },
   listHeader: {
     marginBottom: spacing.sm,

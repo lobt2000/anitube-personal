@@ -1,6 +1,7 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, View } from 'react-native';
+import { EmptyState } from '../components/EmptyState';
 import { TitleCard } from '../components/TitleCard';
 import { listHistory, type HistoryListItem } from '../db/database';
 import { openWatch } from '../navigation/watch';
@@ -32,7 +33,7 @@ export function HistoryScreen() {
         contentContainerStyle={items.length ? undefined : styles.emptyContainer}
         ItemSeparatorComponent={Separator}
         ListEmptyComponent={
-          <Text style={styles.empty}>Історія з’явиться після відкриття тайтлів.</Text>
+          <EmptyState icon="time-outline" title="Історія з’явиться після відкриття тайтлів." />
         }
         renderItem={({ item }) => (
           <TitleCard
@@ -62,9 +63,5 @@ const styles = StyleSheet.create({
   emptyContainer: {
     flexGrow: 1,
     justifyContent: 'center',
-  },
-  empty: {
-    color: colors.textMuted,
-    textAlign: 'center',
   },
 });
