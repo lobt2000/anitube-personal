@@ -5,18 +5,15 @@ export type PendingDeletes = {
   isPending(id: number): boolean;
 };
 
-/** Delayed deletes: each id commits after delayMs unless cancelled or flushed first. */
+/**
+ * Delayed deletes: each id commits after delayMs unless cancelled or flushed first.
+ * A failed commit drops that id from pending and never surfaces as an unhandled rejection.
+ */
 export function createPendingDeletes(
   commit: (id: number) => Promise<void>,
   delayMs: number,
 ): PendingDeletes {
   const timers = new Map<number, ReturnType<typeof setTimeout>>();
-
-  const run = async (id: number) => {
-    if (!timers.has(id)) return;
-    clearTimer(id);
-    await commit(id);
-  };
 
   const clearTimer = (id: number) => {
     const timer = timers.get(id);
@@ -24,12 +21,17 @@ export function createPendingDeletes(
     timers.delete(id);
   };
 
+  const attempt = (id: number): Promise<void> =>
+    commit(id).catch(() => {
+      // Failed commit: the id is already out of pending; nothing else to do.
+    });
+
   return {
     schedule(id) {
       clearTimer(id);
       const timer = setTimeout(() => {
         timers.delete(id);
-        void commit(id);
+        void attempt(id);
       }, delayMs);
       timers.set(id, timer);
     },
@@ -40,9 +42,8 @@ export function createPendingDeletes(
     },
     async flushAll() {
       const ids = [...timers.keys()];
-      for (const id of ids) {
-        await run(id);
-      }
+      for (const id of ids) clearTimer(id);
+      await Promise.allSettled(ids.map((id) => attempt(id)));
     },
     isPending(id) {
       return timers.has(id);
