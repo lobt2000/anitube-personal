@@ -48,13 +48,13 @@ export function SwipeableTitleRow({ title, children, onIncrement, onMarkSeen }: 
   const markSeen = canMarkSeen(title);
 
   const actions = [
-    ...(increment ? [{ name: 'increment', label: '+1 серія' }] : []),
+    ...(increment ? [{ name: 'plusOne', label: '+1 серія' }] : []),
     ...(markSeen ? [{ name: 'markSeen', label: 'Позначити переглянутим' }] : []),
   ];
 
   const onAccessibilityAction = (event: AccessibilityActionEvent) => {
     const { actionName } = event.nativeEvent;
-    if (actionName === 'increment' && increment) onIncrement();
+    if (actionName === 'plusOne' && increment) onIncrement();
     if (actionName === 'markSeen' && markSeen) onMarkSeen();
   };
 
