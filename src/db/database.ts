@@ -433,7 +433,7 @@ export async function getSetting(key: string): Promise<string | null> {
   return row?.value ?? null;
 }
 
-/** ISO time of the last finished update scan (null before the first one). */
+/** ISO time of the last scan that checked at least one title (null before the first). */
 export async function getLastUpdateCheckAt(): Promise<string | null> {
   return getSetting('last_update_check_at');
 }
