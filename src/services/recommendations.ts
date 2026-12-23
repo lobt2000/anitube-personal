@@ -1,8 +1,14 @@
 import { fetchAnimeMetadata } from '../anitube/fetch';
 import { getSimilar } from '../anihub/client';
-import { getAniHubMap, listAniHubMapsByUrls, listMappedByAniHubIds } from '../anihub/map';
-import { catalogRowToEntry, listCatalog } from '../db/catalog';
 import {
+  getAniHubMap,
+  listAniHubMapsByUrls,
+  listMappedByAniHubIds,
+  listMappedByMalIds,
+} from '../anihub/map';
+import { listAllCatalogEntries, parseJsonArray } from '../db/catalog';
+import {
+  countTitlesByStatus,
   getDb,
   getSetting,
   getTrackedUrls,
@@ -13,7 +19,27 @@ import {
   setSetting,
   upsertTitleFromParsed,
 } from '../db/database';
-import type { CatalogCompletion, CatalogEntry, TitleRow } from '../db/types';
+import type { AniHubMapRow, CatalogCompletion, CatalogEntry, TitleRow } from '../db/types';
+import { getMalRecommendations, warmMalCache } from '../mal/jikan';
+import {
+  addSimilarBoost,
+  buildGenreWeights,
+  buildTokenWeights,
+  formatReason,
+  learnMultipliers,
+  mmrRerank,
+  PART_KEYS,
+  recencyMultiplier,
+  scoreCandidate,
+  stubEntry,
+  WEIGHTS,
+  type Anchor,
+  type FeedbackSample,
+  type Multipliers,
+  type ScoreParts,
+  type Scored,
+  type ScoringContext,
+} from './recommendationScoring';
 
 export type Recommendation = {
   url: string;
@@ -29,9 +55,12 @@ export type Recommendation = {
   hasUkrainianDub?: boolean;
   description?: string | null;
   bannerUrl?: string | null;
+  /** Score breakdown at build time; stored with add/hide feedback to tune weights. */
+  parts?: ScoreParts;
 };
 
-const RECS_CACHE_KEY = 'recommendations_cache_v1';
+// v3: MMR, dub-team IDF, recency, MAL signal and learned multipliers.
+const RECS_CACHE_KEY = 'recommendations_cache_v3';
 
 type RecommendationsCache = {
   fingerprint: string;
@@ -39,26 +68,17 @@ type RecommendationsCache = {
   items: Recommendation[];
 };
 
-const WATCHING_WEIGHT = 2;
-const COMPLETED_WEIGHT = 1;
-const PLANNED_WEIGHT = 0.5;
-const FAVORITE_MULTIPLIER = 1.5;
-const DROPPED_PENALTY = 4;
-const YEAR_PROXIMITY_YEARS = 5;
-const YEAR_PROXIMITY_BOOST = 0.4;
 const DEFAULT_LIMIT = 40;
-const MAX_PER_PRIMARY_GENRE = 8;
-const MAX_REASON_SOURCES = 3;
-const MAX_REASON_SHARED_GENRES = 3;
-const MAX_REASON_TRANSLATIONS = 2;
 const ANIHUB_ENRICH_BUDGET_MS = 2_500;
+const ANIHUB_MAX_ANCHORS = 5;
+const SIMILAR_BOOST_WATCHING = 4;
+const SIMILAR_BOOST_OTHER = 3;
+const MAL_BUDGET_MS = 2_000;
+const MAL_MAX_ANCHORS = 8;
+const MMR_LAMBDA = 0.75;
 
-async function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-): Promise<T | null> {
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
   if (timeoutMs <= 0) return null;
-
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -72,327 +92,46 @@ async function withTimeout<T>(
   }
 }
 
-type HistoryAnchor = {
-  title: TitleRow;
-  weight: number;
-  categories: string[];
-  translations: string[];
-  animeType: string | null;
-  completion: string | null;
-  year: number | null;
-};
-
-type DroppedProfile = {
-  categories: string[];
-};
-
-function isWatching(status: string): boolean {
-  return status === 'watching' || status === 'ongoing';
-}
-
-function isCompleted(status: string): boolean {
-  return status === 'completed' || status === 'finished';
-}
-
-function isPlanned(status: string): boolean {
-  return status === 'planned';
-}
-
-function isPositiveTasteStatus(status: string): boolean {
-  return isWatching(status) || isCompleted(status) || isPlanned(status);
-}
-
-async function getPositiveTasteTitles(): Promise<TitleRow[]> {
-  const watching = await listTitles('watching');
-  const completed = await listTitles('completed');
-  const planned = await listTitles('planned');
-  const map = new Map<number, TitleRow>();
-  for (const t of [...watching, ...completed, ...planned]) {
-    if (isPositiveTasteStatus(t.status)) map.set(t.id, t);
-  }
-  return [...map.values()];
-}
+const isWatching = (s: string) => s === 'watching' || s === 'ongoing';
+const isCompleted = (s: string) => s === 'completed' || s === 'finished';
+const isPlanned = (s: string) => s === 'planned';
 
 function sourceWeight(title: TitleRow): number {
-  let base = COMPLETED_WEIGHT;
-  if (isWatching(title.status)) base = WATCHING_WEIGHT;
-  else if (isPlanned(title.status)) base = PLANNED_WEIGHT;
-  else if (isCompleted(title.status)) base = COMPLETED_WEIGHT;
-  if (title.is_favorite) base *= FAVORITE_MULTIPLIER;
+  let base: number = WEIGHTS.completed;
+  if (isWatching(title.status)) base = WEIGHTS.watching;
+  else if (isPlanned(title.status)) base = WEIGHTS.planned;
+  if (title.is_favorite) base *= WEIGHTS.favoriteMultiplier;
   return base;
 }
 
-function jaccard(a: string[], b: string[]): number {
-  if (!a.length || !b.length) return 0;
-  const setB = new Set(b);
-  let inter = 0;
-  for (const x of a) if (setB.has(x)) inter += 1;
-  if (!inter) return 0;
-  const union = new Set([...a, ...b]).size;
-  return union > 0 ? inter / union : 0;
+function similarBoost(source: TitleRow): number {
+  return isWatching(source.status) ? SIMILAR_BOOST_WATCHING : SIMILAR_BOOST_OTHER;
 }
 
-function sharedItems(a: string[], b: string[], cap: number): string[] {
-  if (!a.length || !b.length) return [];
-  const setB = new Set(b);
-  const out: string[] = [];
-  for (const x of a) {
-    if (setB.has(x)) {
-      out.push(x);
-      if (out.length >= cap) break;
-    }
-  }
-  return out;
-}
-
-function sharedCount(a: string[], b: string[], cap: number): number {
-  return sharedItems(a, b, cap).length;
-}
-
-export function ratingBoost(
-  rating: number | null | undefined,
-  ratingCount: number | null | undefined,
-): number {
-  if (rating == null || ratingCount == null || ratingCount < 0) return 0;
-  return Math.min(2, (rating / 10) * Math.log10(ratingCount + 1));
-}
-
-export function yearProximityBoost(
-  candidateYear: number | null | undefined,
-  anchorYears: number[],
-): number {
-  if (candidateYear == null || !anchorYears.length) return 0;
-  let best = Infinity;
-  for (const y of anchorYears) {
-    const d = Math.abs(candidateYear - y);
-    if (d < best) best = d;
-  }
-  return best <= YEAR_PROXIMITY_YEARS ? YEAR_PROXIMITY_BOOST : 0;
-}
-
-export function droppedPenalty(
-  candidate: CatalogEntry,
-  dropped: DroppedProfile[],
-): number {
-  let penalty = 0;
-  for (const d of dropped) {
-    const jac = jaccard(candidate.categories, d.categories);
-    if (jac > 0) penalty += jac * DROPPED_PENALTY;
-  }
-  return penalty;
-}
-
-export function scoreAgainstAnchor(
-  candidate: CatalogEntry,
-  anchor: HistoryAnchor,
-): { score: number; genreHit: boolean; sharedGenres: string[]; sharedTranslations: string[] } {
-  const w = anchor.weight;
-  let score = 0;
-
-  const jac = jaccard(candidate.categories, anchor.categories);
-  if (jac > 0) score += jac * 10 * w;
-
-  const sharedGenres = sharedItems(
-    candidate.categories,
-    anchor.categories,
-    MAX_REASON_SHARED_GENRES,
-  );
-  const sharedTranslations = sharedItems(
-    candidate.translations,
-    anchor.translations,
-    MAX_REASON_TRANSLATIONS,
-  );
-
-  const tr = sharedCount(candidate.translations, anchor.translations, 3);
-  if (tr > 0) score += tr * 3 * w;
-
-  if (
-    candidate.animeType &&
-    anchor.animeType &&
-    candidate.animeType === anchor.animeType
-  ) {
-    score += 1 * w;
-  }
-
-  if (
-    candidate.completion &&
-    anchor.completion &&
-    candidate.completion === anchor.completion &&
-    candidate.completion !== 'unknown'
-  ) {
-    score += 0.5 * w;
-  }
-
-  return { score, genreHit: jac > 0, sharedGenres, sharedTranslations };
+/** Catalog categories when known, else the genres stored on the tracked title. */
+function categoriesFor(title: TitleRow, catalogByUrl: Map<string, CatalogEntry>): string[] {
+  const cat = catalogByUrl.get(title.anitube_url);
+  return cat?.categories?.length ? cat.categories : parseGenres(title);
 }
 
 function buildAnchors(
   history: TitleRow[],
   catalogByUrl: Map<string, CatalogEntry>,
-): HistoryAnchor[] {
+  now = Date.now(),
+): Anchor[] {
   return history.map((title) => {
     const cat = catalogByUrl.get(title.anitube_url);
-    const fromTitle = parseGenres(title);
     return {
-      title,
-      weight: sourceWeight(title),
-      categories: cat?.categories?.length ? cat.categories : fromTitle,
-      translations: cat?.translations ?? [],
+      name: title.name,
+      // Titles opened recently in the app say more about current taste.
+      weight: sourceWeight(title) * recencyMultiplier(title.last_opened_at, now),
+      categories: new Set(categoriesFor(title, catalogByUrl)),
+      translations: new Set(cat?.translations ?? []),
       animeType: cat?.animeType ?? null,
       completion: cat?.completion ?? null,
       year: cat?.year ?? null,
     };
   });
-}
-
-function buildDroppedProfiles(
-  dropped: TitleRow[],
-  catalogByUrl: Map<string, CatalogEntry>,
-): DroppedProfile[] {
-  return dropped
-    .map((title) => {
-      const cat = catalogByUrl.get(title.anitube_url);
-      const categories = cat?.categories?.length ? cat.categories : parseGenres(title);
-      return { categories };
-    })
-    .filter((p) => p.categories.length > 0);
-}
-
-type Scored = {
-  entry: CatalogEntry;
-  score: number;
-  sources: { name: string; contrib: number }[];
-  sharedGenres: string[];
-  sharedTranslations: string[];
-};
-
-function scoreCandidate(
-  candidate: CatalogEntry,
-  anchors: HistoryAnchor[],
-  dropped: DroppedProfile[],
-  anchorYears: number[],
-): Scored | null {
-  let score = 0;
-  const sources: { name: string; contrib: number }[] = [];
-  const genreBag = new Map<string, number>();
-  const translationBag = new Map<string, number>();
-
-  for (const anchor of anchors) {
-    const { score: part, sharedGenres, sharedTranslations } = scoreAgainstAnchor(
-      candidate,
-      anchor,
-    );
-    if (part <= 0) continue;
-    score += part;
-    sources.push({ name: anchor.title.name, contrib: part });
-    for (const g of sharedGenres) genreBag.set(g, (genreBag.get(g) ?? 0) + 1);
-    for (const t of sharedTranslations) {
-      translationBag.set(t, (translationBag.get(t) ?? 0) + 1);
-    }
-  }
-
-  if (score <= 0) return null;
-
-  score += ratingBoost(candidate.rating, candidate.ratingCount);
-  score += yearProximityBoost(candidate.year, anchorYears);
-  score -= droppedPenalty(candidate, dropped);
-  if (score <= 0) return null;
-
-  sources.sort((a, b) => b.contrib - a.contrib);
-
-  const sharedGenres = [...genreBag.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'uk'))
-    .slice(0, MAX_REASON_SHARED_GENRES)
-    .map(([g]) => g);
-  const sharedTranslations = [...translationBag.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'uk'))
-    .slice(0, MAX_REASON_TRANSLATIONS)
-    .map(([t]) => t);
-
-  return {
-    entry: candidate,
-    score,
-    sources: sources.slice(0, MAX_REASON_SOURCES),
-    sharedGenres,
-    sharedTranslations,
-  };
-}
-
-function formatReason(scored: Scored, similarNote?: string): string {
-  const parts: string[] = [];
-  const names = scored.sources.map((s) => `«${s.name}»`).join(', ');
-  parts.push(names ? `Схоже на ${names}` : 'Схожий профіль');
-  if (scored.sharedGenres.length) {
-    parts.push(`спільні: ${scored.sharedGenres.join(', ')}`);
-  } else if (scored.entry.categories.length) {
-    parts.push(`жанри: ${scored.entry.categories.slice(0, 3).join(', ')}`);
-  }
-  if (scored.sharedTranslations.length) {
-    parts.push(`переклад: ${scored.sharedTranslations.join(', ')}`);
-  }
-  if (scored.entry.rating != null) {
-    parts.push(`рейтинг ${scored.entry.rating.toFixed(1)}`);
-  }
-  if (similarNote) parts.push(similarNote);
-  return parts.join(' · ');
-}
-
-function applyDiversity(scored: Scored[], limit: number): Scored[] {
-  const picked: Scored[] = [];
-  const perGenre = new Map<string, number>();
-  const used = new Set<string>();
-
-  const primary = (e: CatalogEntry) => e.categories[0] ?? '(інше)';
-
-  const tryPick = (respectCap: boolean) => {
-    for (const item of scored) {
-      if (picked.length >= limit) break;
-      if (used.has(item.entry.url)) continue;
-      const g = primary(item.entry);
-      const count = perGenre.get(g) ?? 0;
-      if (respectCap && count >= MAX_PER_PRIMARY_GENRE) continue;
-      picked.push(item);
-      used.add(item.entry.url);
-      perGenre.set(g, count + 1);
-    }
-  };
-
-  tryPick(true);
-  if (picked.length < limit) tryPick(false);
-  return picked;
-}
-
-function toRecommendation(
-  s: Scored,
-  similarNote?: string,
-  extra?: {
-    posterUrl?: string | null;
-    hasUkrainianDub?: boolean;
-    description?: string | null;
-    bannerUrl?: string | null;
-    categories?: string[];
-  },
-): Recommendation {
-  const categories =
-    extra?.categories?.length ? extra.categories : s.entry.categories;
-  return {
-    url: s.entry.url,
-    name: s.entry.name,
-    posterUrl: extra?.posterUrl || s.entry.posterUrl,
-    score: s.score,
-    reason: formatReason(
-      { ...s, entry: { ...s.entry, categories } },
-      similarNote,
-    ),
-    categories,
-    animeType: s.entry.animeType,
-    completion: s.entry.completion,
-    year: s.entry.year,
-    rating: s.entry.rating,
-    hasUkrainianDub: extra?.hasUkrainianDub,
-    description: extra?.description ?? s.entry.description,
-    bannerUrl: extra?.bannerUrl ?? null,
-  };
 }
 
 /**
@@ -424,221 +163,314 @@ export async function enrichFromWatchHistory(options?: {
   return ok;
 }
 
-export async function buildRecommendations(
-  limit = DEFAULT_LIMIT,
-): Promise<Recommendation[]> {
-  const history = await getPositiveTasteTitles();
+/** Optional AniHub «similar» boost for mapped anchors, bounded by a time budget. */
+async function applyAniHubSimilar(
+  history: TitleRow[],
+  scored: Map<string, Scored>,
+  excluded: (url: string) => boolean,
+  catalogByUrl: Map<string, CatalogEntry>,
+  similarNotes: Map<string, string>,
+  multipliers: Multipliers,
+): Promise<void> {
+  const deadline = Date.now() + ANIHUB_ENRICH_BUDGET_MS;
+  const remaining = () => deadline - Date.now();
+  const anchors = history
+    .filter((t) => isWatching(t.status) || isCompleted(t.status))
+    .slice(0, ANIHUB_MAX_ANCHORS);
+
+  for (const source of anchors) {
+    if (remaining() <= 0) return;
+    const map = await withTimeout(getAniHubMap(source.anitube_url), remaining());
+    if (map?.anihub_id == null) {
+      if (remaining() <= 0) return;
+      continue;
+    }
+
+    let similars: Awaited<ReturnType<typeof getSimilar>> | null;
+    try {
+      similars = await withTimeout(getSimilar(map.anihub_id), remaining());
+    } catch {
+      continue;
+    }
+    if (similars == null) return;
+
+    const mapped = await withTimeout(
+      listMappedByAniHubIds(similars.map((s) => s.id)),
+      remaining(),
+    );
+    if (mapped == null) return;
+
+    for (const sim of similars) {
+      const url = mapped.get(sim.id);
+      if (!url || excluded(url)) continue;
+      addSimilarBoost(
+        scored,
+        url,
+        similarBoost(source),
+        source.name,
+        () =>
+          catalogByUrl.get(url) ??
+          stubEntry({
+            url,
+            name: sim.title_ukrainian ?? sim.title_original ?? sim.title_english ?? url,
+            posterUrl: sim.poster_url ?? null,
+            year: sim.year,
+            episodesTotal: sim.episodes_count,
+            animeType: sim.type,
+          }),
+        { multipliers },
+      );
+      similarNotes.set(url, `AniHub схоже з «${source.name}»`);
+    }
+  }
+}
+
+/** MAL boost: more user votes → stronger signal (log-scaled, capped). */
+export function malBoost(votes: number, watching: boolean): number {
+  const base = 1.5 + Math.min(2.5, 0.6 * Math.log2(1 + Math.max(0, votes)));
+  return watching ? base * 1.2 : base;
+}
+
+/** Strongest anchors (by weight) that have a MAL id via the AniHub map. */
+function malAnchors(
+  history: TitleRow[],
+  anchors: Anchor[],
+  maps: Map<string, AniHubMapRow>,
+): { title: TitleRow; malId: number }[] {
+  return history
+    .map((title, i) => ({ title, weight: anchors[i].weight, malId: maps.get(title.anitube_url)?.mal_id }))
+    .filter((a): a is { title: TitleRow; weight: number; malId: number } => a.malId != null)
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, MAL_MAX_ANCHORS)
+    .map(({ title, malId }) => ({ title, malId }));
+}
+
+/**
+ * MyAnimeList "also liked" boost. Uses the 7-day cache first; uncached anchors
+ * hit Jikan within a time budget. Only titles we've mapped to MAL can be matched.
+ */
+async function applyMalSimilar(
+  sources: { title: TitleRow; malId: number }[],
+  scored: Map<string, Scored>,
+  excluded: (url: string) => boolean,
+  catalogByUrl: Map<string, CatalogEntry>,
+  similarNotes: Map<string, string>,
+  multipliers: Multipliers,
+): Promise<void> {
+  if (!sources.length) return;
+  const deadline = Date.now() + MAL_BUDGET_MS;
+  const perSource: { title: TitleRow; recs: Awaited<ReturnType<typeof getMalRecommendations>> }[] = [];
+  for (const { title, malId } of sources) {
+    const remaining = deadline - Date.now();
+    const recs =
+      remaining > 0
+        ? ((await withTimeout(getMalRecommendations(malId), remaining)) ??
+          (await getMalRecommendations(malId, { cacheOnly: true })))
+        : await getMalRecommendations(malId, { cacheOnly: true });
+    if (recs.length) perSource.push({ title, recs });
+  }
+  const urlByMal = await listMappedByMalIds(perSource.flatMap((p) => p.recs.map((r) => r.malId)));
+
+  for (const { title, recs } of perSource) {
+    for (const rec of recs) {
+      const url = urlByMal.get(rec.malId);
+      if (!url || excluded(url)) continue;
+      addSimilarBoost(
+        scored,
+        url,
+        malBoost(rec.votes, isWatching(title.status)),
+        title.name,
+        () => catalogByUrl.get(url) ?? stubEntry({ url, name: rec.title || url }),
+        { part: 'mal', multipliers },
+      );
+      if (!similarNotes.has(url)) {
+        similarNotes.set(url, `MAL: глядачам «${title.name}» сподобалось`);
+      }
+    }
+  }
+}
+
+const FEEDBACK_SAMPLE_LIMIT = 500;
+
+async function loadFeedback(): Promise<FeedbackSample[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ label: number; parts_json: string }>(
+    'SELECT label, parts_json FROM rec_feedback ORDER BY id DESC LIMIT ?',
+    [FEEDBACK_SAMPLE_LIMIT],
+  );
+  const out: FeedbackSample[] = [];
+  for (const r of rows) {
+    try {
+      out.push({ label: r.label ? 1 : 0, parts: JSON.parse(r.parts_json) as Partial<ScoreParts> });
+    } catch {
+      // skip corrupt row
+    }
+  }
+  return out;
+}
+
+/** Record explicit feedback: 1 = added to a list from «Для вас», 0 = hidden. */
+export async function recordRecFeedback(rec: Recommendation, label: 0 | 1): Promise<void> {
+  if (!rec.parts) return;
+  const db = await getDb();
+  await db.runAsync(
+    'INSERT INTO rec_feedback (anitube_url, label, parts_json, at) VALUES (?, ?, ?, ?)',
+    [rec.url, label, JSON.stringify(rec.parts), new Date().toISOString()],
+  );
+}
+
+/** Current learned multipliers (for diagnostics in the UI). */
+export async function currentMultipliers(): Promise<{ multipliers: Multipliers; samples: number }> {
+  const samples = await loadFeedback();
+  return { multipliers: learnMultipliers(samples), samples: samples.length };
+}
+
+/** Pre-fetch MAL recommendations for top anchors in the background. */
+export async function warmMalRecommendations(limit = 5): Promise<number> {
+  const history = [
+    ...(await listTitles('watching')),
+    ...(await listTitles('completed')),
+  ];
+  const maps = await listAniHubMapsByUrls(history.map((t) => t.anitube_url));
+  const ids = history
+    .map((t) => maps.get(t.anitube_url)?.mal_id)
+    .filter((id): id is number => id != null);
+  return warmMalCache(ids, limit);
+}
+
+export async function buildRecommendations(limit = DEFAULT_LIMIT): Promise<Recommendation[]> {
+  const [watching, completed, planned, droppedTitles] = await Promise.all([
+    listTitles('watching'),
+    listTitles('completed'),
+    listTitles('planned'),
+    listTitles('dropped'),
+  ]);
+  const history = [...watching, ...completed, ...planned];
   if (!history.length) return [];
 
-  const historyIds = new Set(history.map((t) => t.id));
-  const tracked = await getTrackedUrls();
-  const hidden = await listHiddenRecommendationUrls();
-  const similar = await listSimilarCached();
-  const droppedTitles = await listTitles('dropped');
+  const [tracked, hidden, similar, catalogEntries, feedback, historyMaps] = await Promise.all([
+    getTrackedUrls(),
+    listHiddenRecommendationUrls(),
+    listSimilarCached(),
+    listAllCatalogEntries(),
+    loadFeedback(),
+    listAniHubMapsByUrls(history.map((t) => t.anitube_url)).catch(
+      () => new Map<string, AniHubMapRow>(),
+    ),
+  ]);
+  const multipliers = learnMultipliers(feedback);
+  const excluded = (url: string) => tracked.has(url) || hidden.has(url);
 
-  const catalogRows = await listCatalog({ limit: 100_000 });
-  const catalogEntries = catalogRows.map(catalogRowToEntry);
   const catalogByUrl = new Map(catalogEntries.map((e) => [e.url, e]));
+  const historyById = new Map(history.map((t) => [t.id, t]));
   const anchors = buildAnchors(history, catalogByUrl);
-  const dropped = buildDroppedProfiles(droppedTitles, catalogByUrl);
-  const anchorYears = anchors
-    .map((a) => a.year)
-    .filter((y): y is number => y != null);
 
-  const scoredMap = new Map<string, Scored>();
+  const ctx: ScoringContext = {
+    anchors,
+    anchorYears: anchors.map((a) => a.year).filter((y): y is number => y != null),
+    weights: buildGenreWeights(catalogEntries),
+    translationWeights: buildTokenWeights(catalogEntries.map((e) => e.translations)),
+    multipliers,
+    dropped: droppedTitles
+      .map((t) => new Set(categoriesFor(t, catalogByUrl)))
+      .filter((s) => s.size > 0),
+    // Hidden recommendations: a soft "not interested" signal.
+    hidden: [...hidden]
+      .map((url) => new Set(catalogByUrl.get(url)?.categories ?? []))
+      .filter((s) => s.size > 0),
+  };
 
+  const scored = new Map<string, Scored>();
   for (const entry of catalogEntries) {
-    if (tracked.has(entry.url) || hidden.has(entry.url)) continue;
-    const scored = scoreCandidate(entry, anchors, dropped, anchorYears);
-    if (!scored) continue;
-    scoredMap.set(entry.url, scored);
+    if (excluded(entry.url)) continue;
+    const s = scoreCandidate(entry, ctx);
+    if (s) scored.set(entry.url, s);
   }
 
-  // Optional «Схоже Аніме» boost
+  // Optional AniTube «Схоже аніме» boost
   const similarNotes = new Map<string, string>();
   for (const item of similar) {
-    if (!historyIds.has(item.from_title_id)) continue;
-    if (tracked.has(item.related_url) || hidden.has(item.related_url)) continue;
-
-    const source = history.find((t) => t.id === item.from_title_id);
-    const boost = source && isWatching(source.status) ? 4 : 3;
-    const existing = scoredMap.get(item.related_url);
-    if (existing) {
-      existing.score += boost;
-      if (source) {
-        existing.sources = [
-          { name: source.name, contrib: boost },
-          ...existing.sources,
-        ]
-          .sort((a, b) => b.contrib - a.contrib)
-          .slice(0, MAX_REASON_SOURCES);
-      }
-    } else {
-      const fromCatalog = catalogByUrl.get(item.related_url);
-      scoredMap.set(item.related_url, {
-        entry: fromCatalog ?? {
-          newsId: null,
+    const source = historyById.get(item.from_title_id);
+    if (!source || excluded(item.related_url)) continue;
+    addSimilarBoost(
+      scored,
+      item.related_url,
+      similarBoost(source),
+      source.name,
+      () =>
+        catalogByUrl.get(item.related_url) ??
+        stubEntry({
           url: item.related_url,
           name: item.related_name,
           posterUrl: item.related_poster,
-          year: null,
-          episodesCurrent: 0,
-          episodesTotal: null,
-          completion: 'unknown',
-          categories: [],
-          translations: [],
-          voiceActors: [],
-          rating: null,
-          ratingCount: null,
-          description: null,
-          ageRating: null,
-          animeType: null,
-          dubSubLabel: null,
-          lastListNote: null,
-          scrapedAt: new Date().toISOString(),
-        },
-        score: boost,
-        sources: source ? [{ name: source.name, contrib: boost }] : [],
-        sharedGenres: [],
-        sharedTranslations: [],
-      });
-    }
-    if (source) {
-      similarNotes.set(
-        item.related_url,
-        `AniTube схоже з «${source.name}»`,
-      );
-    }
+        }),
+      { multipliers },
+    );
+    similarNotes.set(item.related_url, `AniTube схоже з «${source.name}»`);
   }
 
-  // Optional AniHub similar boost (mapped titles only)
   try {
-    const deadline = Date.now() + ANIHUB_ENRICH_BUDGET_MS;
-    const remainingBudget = () => deadline - Date.now();
-    const anchorsForAniHub = history
-      .filter((title) => isWatching(title.status) || isCompleted(title.status))
-      .slice(0, 5);
-    anihubAnchors:
-    for (const source of anchorsForAniHub) {
-      if (remainingBudget() <= 0) break;
-
-      const mappedAnchor = await withTimeout(
-        getAniHubMap(source.anitube_url),
-        remainingBudget(),
-      );
-      if (mappedAnchor == null && remainingBudget() <= 0) break;
-      const anihubId = mappedAnchor?.anihub_id;
-      if (anihubId == null) continue;
-
-      let similars: Awaited<ReturnType<typeof getSimilar>> | null = [];
-      try {
-        similars = await withTimeout(getSimilar(anihubId), remainingBudget());
-      } catch {
-        continue;
-      }
-      if (similars == null) break;
-
-      const mapped = await withTimeout(
-        listMappedByAniHubIds(similars.map((item) => item.id)),
-        remainingBudget(),
-      );
-      if (mapped == null) break;
-      for (const sim of similars) {
-        if (remainingBudget() <= 0) break anihubAnchors;
-
-        const relatedUrl = mapped.get(sim.id);
-        if (!relatedUrl) continue;
-        if (tracked.has(relatedUrl) || hidden.has(relatedUrl)) continue;
-
-        const boost = isWatching(source.status) ? 4 : 3;
-        const existing = scoredMap.get(relatedUrl);
-        if (existing) {
-          existing.score += boost;
-          existing.sources = [
-            { name: source.name, contrib: boost },
-            ...existing.sources,
-          ]
-            .sort((a, b) => b.contrib - a.contrib)
-            .slice(0, MAX_REASON_SOURCES);
-        } else {
-          const fromCatalog = catalogByUrl.get(relatedUrl);
-          scoredMap.set(relatedUrl, {
-            entry: fromCatalog ?? {
-              newsId: null,
-              url: relatedUrl,
-              name:
-                sim.title_ukrainian ??
-                sim.title_original ??
-                sim.title_english ??
-                relatedUrl,
-              posterUrl: sim.poster_url ?? null,
-              year: sim.year,
-              episodesCurrent: 0,
-              episodesTotal: sim.episodes_count,
-              completion: 'unknown',
-              categories: [],
-              translations: [],
-              voiceActors: [],
-              rating: null,
-              ratingCount: null,
-              description: null,
-              ageRating: null,
-              animeType: sim.type,
-              dubSubLabel: null,
-              lastListNote: null,
-              scrapedAt: new Date().toISOString(),
-            },
-            score: boost,
-            sources: [{ name: source.name, contrib: boost }],
-            sharedGenres: [],
-            sharedTranslations: [],
-          });
-        }
-        similarNotes.set(
-          relatedUrl,
-          `AniHub схоже з «${source.name}»`,
-        );
-      }
-    }
+    await applyAniHubSimilar(history, scored, excluded, catalogByUrl, similarNotes, multipliers);
   } catch {
     // AniHub enrichment is optional; keep AniTube recommendations intact.
   }
 
-  const ranked = [...scoredMap.values()].sort(
-    (a, b) =>
-      b.score - a.score || a.entry.name.localeCompare(b.entry.name, 'uk'),
-  );
+  try {
+    await applyMalSimilar(
+      malAnchors(history, anchors, historyMaps),
+      scored,
+      excluded,
+      catalogByUrl,
+      similarNotes,
+      multipliers,
+    );
+  } catch {
+    // MAL signal is optional.
+  }
 
-  const picked = applyDiversity(ranked, limit);
+  const ranked = [...scored.values()]
+    .filter((s) => s.score > 0)
+    .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name, 'uk'));
+  const picked = mmrRerank(ranked, limit, ctx.weights, MMR_LAMBDA);
+
   let maps: Awaited<ReturnType<typeof listAniHubMapsByUrls>> = new Map();
   try {
     maps = await listAniHubMapsByUrls(picked.map((s) => s.entry.url));
   } catch {
     // Map enrich is optional — never block catalog recommendations.
   }
+
   return picked.map((s) => {
     const map = maps.get(s.entry.url);
-    let genres: string[] = [];
-    if (map?.genres_json) {
-      try {
-        const parsed = JSON.parse(map.genres_json) as unknown;
-        if (Array.isArray(parsed)) genres = parsed.map(String);
-      } catch {
-        genres = [];
-      }
-    }
-    return toRecommendation(s, similarNotes.get(s.entry.url), {
+    const categories = s.entry.categories.length
+      ? s.entry.categories
+      : parseJsonArray(map?.genres_json);
+    return {
+      url: s.entry.url,
+      name: s.entry.name,
       posterUrl: s.entry.posterUrl || map?.poster_url || null,
+      score: s.score,
+      reason: formatReason(s, categories, similarNotes.get(s.entry.url)),
+      categories,
+      animeType: s.entry.animeType,
+      completion: s.entry.completion,
+      year: s.entry.year,
+      rating: s.entry.rating,
       hasUkrainianDub: map?.has_ukrainian_dub === 1,
       description: s.entry.description || map?.description || null,
+      parts: roundParts(s.parts),
       bannerUrl: map?.banner_url ?? null,
-      categories: s.entry.categories.length ? s.entry.categories : genres,
-    });
+    };
   });
 }
 
-/** Exported for diagnostics */
-export async function countHistorySources(): Promise<{
+function roundParts(parts: ScoreParts): ScoreParts {
+  const out = { ...parts };
+  for (const k of PART_KEYS) out[k] = Math.round(parts[k] * 1000) / 1000;
+  return out;
+}
+
+export type HistorySourceStats = {
   watching: number;
   completed: number;
   planned: number;
@@ -646,38 +478,43 @@ export async function countHistorySources(): Promise<{
   similar: number;
   catalog: number;
   hidden: number;
-}> {
-  const watching = await listTitles('watching');
-  const completed = await listTitles('completed');
-  const planned = await listTitles('planned');
-  const favorites = await listTitles('favorites');
-  const hidden = await listHiddenRecommendationUrls();
+  /** Opaque: changes when any title status/favorite or the catalog sync time changes. */
+  signature: string;
+};
+
+/** Counts for the banner + cache fingerprint, in a handful of aggregate queries. */
+export async function countHistorySources(): Promise<HistorySourceStats> {
   const db = await getDb();
-  const historyIds = [...watching, ...completed, ...planned].map((t) => t.id);
-  let similar = 0;
-  if (historyIds.length) {
-    const placeholders = historyIds.map(() => '?').join(',');
-    const row = await db.getFirstAsync<{ c: number }>(
-      `SELECT COUNT(*) as c FROM similar_cache WHERE from_title_id IN (${placeholders})`,
-      historyIds,
-    );
-    similar = row?.c ?? 0;
-  }
-  const cat = await db.getFirstAsync<{ c: number }>('SELECT COUNT(*) as c FROM catalog');
+  const [titles, other] = await Promise.all([
+    countTitlesByStatus(),
+    db.getFirstAsync<{
+      similar: number;
+      catalog: number;
+      hidden: number;
+      catalog_sync: string | null;
+    }>(
+      `SELECT
+         (SELECT COUNT(*) FROM similar_cache s JOIN titles t ON t.id = s.from_title_id
+            WHERE t.status IN ('watching','ongoing','completed','finished','planned')) AS similar,
+         (SELECT COUNT(*) FROM catalog) AS catalog,
+         (SELECT COUNT(*) FROM recommendation_hidden) AS hidden,
+         (SELECT COALESCE(last_incremental_at, '') || '/' || COALESCE(last_full_import_at, '')
+            FROM catalog_meta WHERE id = 1) AS catalog_sync`,
+    ),
+  ]);
   return {
-    watching: watching.length,
-    completed: completed.length,
-    planned: planned.length,
-    favorites: favorites.length,
-    similar,
-    catalog: cat?.c ?? 0,
-    hidden: hidden.size,
+    watching: titles.watching,
+    completed: titles.completed,
+    planned: titles.planned,
+    favorites: titles.favorites,
+    similar: other?.similar ?? 0,
+    catalog: other?.catalog ?? 0,
+    hidden: other?.hidden ?? 0,
+    signature: `${titles.signature}:${other?.catalog_sync ?? ''}`,
   };
 }
 
-export function recommendationsFingerprint(
-  stats: Awaited<ReturnType<typeof countHistorySources>>,
-): string {
+export function recommendationsFingerprint(stats: HistorySourceStats): string {
   return [
     stats.watching,
     stats.completed,
@@ -686,14 +523,11 @@ export function recommendationsFingerprint(
     stats.catalog,
     stats.hidden,
     stats.similar,
+    stats.signature,
   ].join('|');
 }
 
-export async function loadCachedRecommendations(): Promise<{
-  items: Recommendation[];
-  fingerprint: string;
-  builtAt: string;
-} | null> {
+export async function loadCachedRecommendations(): Promise<RecommendationsCache | null> {
   const raw = await getSetting(RECS_CACHE_KEY);
   if (!raw) return null;
   try {
@@ -721,9 +555,7 @@ export async function invalidateRecommendationsCache(): Promise<void> {
   await setSetting(RECS_CACHE_KEY, '');
 }
 
-export async function updateCachedRecommendations(
-  items: Recommendation[],
-): Promise<void> {
+export async function updateCachedRecommendations(items: Recommendation[]): Promise<void> {
   const stats = await countHistorySources();
   await saveRecommendationsCache(items, recommendationsFingerprint(stats));
 }

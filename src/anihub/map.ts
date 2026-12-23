@@ -1,5 +1,5 @@
 import { getCatalogByUrl } from '../db/catalog';
-import { getDb, listTitles } from '../db/database';
+import { getDb } from '../db/database';
 import type {
   AniHubListItem,
   AniHubMapRow,
@@ -269,6 +269,25 @@ export async function listMappedByAniHubIds(
   return out;
 }
 
+/** MAL id → AniTube URL for titles we've mapped (via AniHub) that carry a mal_id. */
+export async function listMappedByMalIds(malIds: number[]): Promise<Map<number, string>> {
+  await ensureAniHubMapSchema();
+  const out = new Map<number, string>();
+  const unique = [...new Set(malIds)];
+  if (!unique.length) return out;
+  const db = await getDb();
+  for (let i = 0; i < unique.length; i += 500) {
+    const part = unique.slice(i, i + 500);
+    const rows = await db.getAllAsync<{ mal_id: number; anitube_url: string }>(
+      `SELECT mal_id, anitube_url FROM anihub_map
+       WHERE mal_id IN (${part.map(() => '?').join(',')})`,
+      part,
+    );
+    for (const row of rows) out.set(row.mal_id, row.anitube_url);
+  }
+  return out;
+}
+
 export async function listAniHubMapsByUrls(
   urls: string[],
 ): Promise<Map<string, AniHubMapRow>> {
@@ -289,14 +308,26 @@ export async function runAniHubMapBatch(
   limit = BATCH_LIMIT,
 ): Promise<{ attempted: number; mapped: number; enriched: number }> {
   await ensureAniHubMapSchema();
-  const titles = await listTitles('all');
+  const db = await getDb();
+  // Single joined read instead of 2 lookups per title on every batch.
+  const titles = await db.getAllAsync<{
+    anitube_url: string;
+    name: string;
+    year: number | null;
+    anime_type: string | null;
+  }>(
+    `SELECT t.anitube_url, t.name, c.year, c.anime_type
+     FROM titles t LEFT JOIN catalog c ON c.anitube_url = t.anitube_url
+     ORDER BY t.has_unread DESC, t.last_checked_at DESC, t.name ASC`,
+  );
+  const maps = await listAniHubMapsByUrls(titles.map((t) => t.anitube_url));
   let attempted = 0;
   let mapped = 0;
   let enriched = 0;
 
   for (const title of titles) {
     if (attempted >= limit) break;
-    const row = await getAniHubMap(title.anitube_url);
+    const row = maps.get(title.anitube_url) ?? null;
 
     if (row?.anihub_id != null) {
       if (!row.meta_updated_at || !row.description) {
@@ -307,13 +338,12 @@ export async function runAniHubMapBatch(
     }
     if (inCooldown(row)) continue;
 
-    const catalog = await getCatalogByUrl(title.anitube_url);
     attempted += 1;
     const id = await resolveAniHubId({
       anitubeUrl: title.anitube_url,
       name: title.name,
-      year: catalog?.year ?? null,
-      type: catalog?.anime_type ?? null,
+      year: title.year,
+      type: title.anime_type,
       malId: row?.mal_id ?? null,
     });
     if (id != null) {

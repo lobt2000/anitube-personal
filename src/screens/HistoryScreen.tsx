@@ -1,23 +1,28 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { TitleCard } from '../components/TitleCard';
-import { listHistory } from '../db/database';
-import { useAppNav } from '../navigation/AppShell';
+import { listHistory, type HistoryListItem } from '../db/database';
+import { openWatch } from '../navigation/watch';
 import { colors, spacing } from '../theme';
 
-type HistoryItem = Awaited<ReturnType<typeof listHistory>>[number];
+const Separator = () => <View style={{ height: spacing.sm }} />;
 
 export function HistoryScreen() {
-  const { openWatch } = useAppNav();
-  const [items, setItems] = useState<HistoryItem[]>([]);
+  const [items, setItems] = useState<HistoryListItem[]>([]);
 
-  const load = useCallback(async () => {
-    setItems(await listHistory());
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // Reload on focus: the title just opened in the player moves to the top.
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      void listHistory().then((rows) => {
+        if (!cancelled) setItems(rows);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, []),
+  );
 
   return (
     <View style={styles.container}>
@@ -25,7 +30,7 @@ export function HistoryScreen() {
         data={items}
         keyExtractor={(item) => String(item.id)}
         contentContainerStyle={items.length ? undefined : styles.emptyContainer}
-        ItemSeparatorComponent={() => <View style={{ height: spacing.sm }} />}
+        ItemSeparatorComponent={Separator}
         ListEmptyComponent={
           <Text style={styles.empty}>Історія з’явиться після відкриття тайтлів.</Text>
         }

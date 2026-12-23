@@ -4,32 +4,21 @@ import {
   matchScheduleToTitles,
   prioritizeTitlesBySchedule,
   reminderCandidates,
+  type TrackedAiring,
 } from '../anihub/schedule';
 import {
   applyEpisodeUpdate,
-  getDb,
   healPlaceholderTitles,
   listTitles,
+  replaceSimilar,
   setTitleStatus,
   upsertTitleFromParsed,
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
 import { notifyUpdates, scheduleAiringReminders } from './notifications';
 
-async function refreshSimilar(
-  titleId: number,
-  parsed: Awaited<ReturnType<typeof fetchAnimeMetadata>>,
-) {
-  const db = await getDb();
-  await db.runAsync('DELETE FROM similar_cache WHERE from_title_id = ?', [titleId]);
-  for (const item of parsed.similar) {
-    await db.runAsync(
-      `INSERT OR IGNORE INTO similar_cache (from_title_id, related_url, related_name, related_poster)
-       VALUES (?, ?, ?, ?)`,
-      [titleId, item.url, item.name, item.posterUrl],
-    );
-  }
-}
+/** Lists whose titles we poll for new episodes. */
+const ACTIVE_STATUSES = new Set<TitleStatus>(['watching', 'planned', 'ongoing', 'on_hold']);
 
 export type UpdateResult = {
   checked: number;
@@ -67,14 +56,17 @@ export async function checkAllTitlesForUpdates(options?: {
     try {
       const all = await listTitles('all');
       // Notify mainly for active lists (watching / planned / legacy ongoing)
-      let titles = all.filter((t) =>
-        ['watching', 'planned', 'ongoing', 'on_hold'].includes(t.status),
-      );
+      let titles = all.filter((t) => ACTIVE_STATUSES.has(t.status));
 
       // AniHub airing schedule: check mapped titles that air soon first (optional).
-      const slots = await fetchAiringScheduleSafe();
-      const trackedAiring = await matchScheduleToTitles(slots, titles);
-      titles = prioritizeTitlesBySchedule(titles, trackedAiring);
+      let trackedAiring: TrackedAiring[] = [];
+      try {
+        const slots = await fetchAiringScheduleSafe();
+        trackedAiring = await matchScheduleToTitles(slots, titles);
+        titles = prioritizeTitlesBySchedule(titles, trackedAiring);
+      } catch {
+        // Schema/API issues must not block AniTube list updates.
+      }
 
       const result: UpdateResult = { checked: 0, updated: [], errors: [] };
 
@@ -95,7 +87,7 @@ export async function checkAllTitlesForUpdates(options?: {
               parsed.genres,
               parsed.newsId,
             );
-            await refreshSimilar(row.id, parsed);
+            await replaceSimilar(row.id, parsed.similar);
             result.checked += 1;
             if (increased) {
               result.updated.push({
@@ -119,7 +111,11 @@ export async function checkAllTitlesForUpdates(options?: {
           worker(),
         ),
       );
-      await healPlaceholderTitles();
+      try {
+        await healPlaceholderTitles();
+      } catch {
+        // Cosmetic name fix-up must not discard the scan results / notifications.
+      }
       if (result.errors.length) {
         const fresh = await listTitles('all');
         const byUrl = new Map(fresh.map((row) => [row.anitube_url, row.name]));
@@ -129,9 +125,11 @@ export async function checkAllTitlesForUpdates(options?: {
         }
       }
 
-      if (wantNotify && result.updated.length > 0) {
+      // Muted titles are still checked (NEW badge) but never notify.
+      const audible = result.updated.filter((u) => !u.title.notify_muted);
+      if (wantNotify && audible.length > 0) {
         await notifyUpdates(
-          result.updated.map((u) => ({
+          audible.map((u) => ({
             name: u.title.name,
             episodesCurrent: u.current,
           })),
@@ -139,9 +137,11 @@ export async function checkAllTitlesForUpdates(options?: {
       }
 
       // Background only: schedule soft reminders from AniHub airing (mapped titles).
-      if (wantNotify && trackedAiring.length) {
+      const mutedUrls = new Set(titles.filter((t) => t.notify_muted).map((t) => t.anitube_url));
+      const remindable = trackedAiring.filter((a) => !mutedUrls.has(a.anitubeUrl));
+      if (wantNotify && remindable.length) {
         try {
-          await scheduleAiringReminders(reminderCandidates(trackedAiring));
+          await scheduleAiringReminders(reminderCandidates(remindable));
         } catch {
           // optional — never fail the update scan
         }

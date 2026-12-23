@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,17 +11,20 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { TitleActionsSheet } from '../components/TitleActionsSheet';
 import { TitleCard } from '../components/TitleCard';
 import { STATUS_LABELS } from '../anitube/lists';
 import {
   deleteTitle,
   healPlaceholderTitles,
+  listContinueWatching,
   listTitles,
-  markTitleSeen,
+  setNotifyMuted,
   setTitleStatus,
+  setWatchedEpisode,
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
-import { useAppNav } from '../navigation/AppShell';
+import { openWatch } from '../navigation/watch';
 import { checkAllTitlesForUpdates, type UpdateResult } from '../services/updater';
 import { colors, spacing } from '../theme';
 
@@ -42,9 +46,10 @@ function formatCheckError(message: string): string {
   return message.length > 90 ? `${message.slice(0, 90)}…` : message;
 }
 
-type Filter = TitleStatus | 'all' | 'favorites';
+type Filter = TitleStatus | 'all' | 'favorites' | 'continue';
 
-const FILTERS: Array<{ key: Filter; label: string }> = [
+const FILTERS: { key: Filter; label: string }[] = [
+  { key: 'continue', label: 'Продовжити' },
   { key: 'watching', label: 'Переглядаю' },
   { key: 'planned', label: 'Заплановано' },
   { key: 'completed', label: 'Переглянуто' },
@@ -54,8 +59,31 @@ const FILTERS: Array<{ key: Filter; label: string }> = [
   { key: 'all', label: 'Усі' },
 ];
 
+function fetchList(filter: Filter): Promise<TitleRow[]> {
+  return filter === 'continue' ? listContinueWatching() : listTitles(filter);
+}
+
+function subtitleFor(item: TitleRow): string {
+  const total = item.episodes_total != null ? ` з ${item.episodes_total}` : '';
+  const left = item.episodes_current - (item.watched_episode ?? 0);
+  const progress =
+    item.watched_episode > 0
+      ? ` · переглянуто ${item.watched_episode}${left > 0 ? ` (ще ${left})` : ''}`
+      : '';
+  const statusLabel = STATUS_LABELS[item.status] ?? item.status;
+  return (
+    `Серій: ${item.episodes_current}${total}${progress} · ${statusLabel}` +
+    (item.is_favorite ? ' · ★' : '') +
+    (item.notify_muted ? ' · 🔕' : '')
+  );
+}
+
+/** Heal legacy placeholder names once per app session, not on every list load. */
+let healOnce: Promise<unknown> | null = null;
+
+const Separator = () => <View style={{ height: spacing.sm }} />;
+
 export function OngoingScreen() {
-  const { openWatch } = useAppNav();
   const [filter, setFilter] = useState<Filter>('watching');
   const [titles, setTitles] = useState<TitleRow[]>([]);
   const [query, setQuery] = useState('');
@@ -63,12 +91,10 @@ export function OngoingScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [errors, setErrors] = useState<UpdateResult['errors']>([]);
+  const [sheetTitle, setSheetTitle] = useState<TitleRow | null>(null);
 
   const load = useCallback(async () => {
-    await healPlaceholderTitles();
-    const rows = await listTitles(filter);
-    setTitles(rows);
-    setLoading(false);
+    setTitles(await fetchList(filter));
   }, [filter]);
 
   const visible = useMemo(() => {
@@ -77,10 +103,30 @@ export function OngoingScreen() {
     return titles.filter((item) => item.name.toLowerCase().includes(q));
   }, [query, titles]);
 
-  useEffect(() => {
+  // Reload on focus (e.g. back from the player: NEW badge + progress) and on filter change.
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      healOnce ??= healPlaceholderTitles().catch(() => 0);
+      void healOnce
+        .then(() => fetchList(filter))
+        .then((rows) => {
+          // Ignore a slow response for a filter the user already left.
+          if (cancelled) return;
+          setTitles(rows);
+          setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [filter]),
+  );
+
+  const selectFilter = (next: Filter) => {
+    if (next === filter) return;
     setLoading(true);
-    void load();
-  }, [load]);
+    setFilter(next);
+  };
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -107,40 +153,40 @@ export function OngoingScreen() {
     }
   };
 
-  const openTitle = async (item: TitleRow) => {
-    await markTitleSeen(item.id);
+  // WatchScreen marks the title seen; the list reloads when this tab regains focus.
+  const openTitle = (item: TitleRow) => {
     openWatch({
       titleId: item.id,
       url: item.anitube_url,
       name: item.name,
     });
+  };
+
+  /** Apply a change, then refresh both the list and the open sheet. */
+  const updateSheet = async (change: (t: TitleRow) => Promise<Partial<TitleRow>>) => {
+    const current = sheetTitle;
+    if (!current) return;
+    const patch = await change(current);
+    setSheetTitle({ ...current, ...patch });
     await load();
   };
 
-  const onLongPress = (item: TitleRow) => {
-    Alert.alert(item.name, 'Змінити статус списку', [
-      ...(['watching', 'planned', 'completed', 'on_hold', 'dropped'] as TitleStatus[]).map(
-        (status) => ({
-          text: STATUS_LABELS[status],
-          onPress: () => {
-            void (async () => {
-              await setTitleStatus(item.id, status);
-              await load();
-            })();
-          },
-        }),
-      ),
+  const confirmDelete = () => {
+    const current = sheetTitle;
+    if (!current) return;
+    Alert.alert('Видалити?', `«${current.name}» буде прибрано з усіх списків.`, [
+      { text: 'Скасувати', style: 'cancel' },
       {
         text: 'Видалити',
         style: 'destructive',
         onPress: () => {
           void (async () => {
-            await deleteTitle(item.id);
+            await deleteTitle(current.id);
+            setSheetTitle(null);
             await load();
           })();
         },
       },
-      { text: 'Скасувати', style: 'cancel' },
     ]);
   };
 
@@ -174,7 +220,7 @@ export function OngoingScreen() {
           contentContainerStyle={styles.filtersContent}
           renderItem={({ item }) => (
             <Pressable
-              onPress={() => setFilter(item.key)}
+              onPress={() => selectFilter(item.key)}
               style={[styles.chip, filter === item.key && styles.chipActive]}
             >
               <Text style={[styles.chipText, filter === item.key && styles.chipTextActive]}>
@@ -217,26 +263,46 @@ export function OngoingScreen() {
             <Text style={styles.empty}>
               {query.trim()
                 ? 'Нічого не знайдено в цьому списку.'
-                : 'Порожньо для цього статусу. Імпортуйте списки з вкладки «Акаунт» або додайте тайтл вручну.'}
+                : filter === 'continue'
+                  ? 'Немає непереглянутих серій. Відмічайте прогрес у плеєрі або довгим натисканням на тайтл.'
+                  : 'Порожньо для цього статусу. Імпортуйте списки з вкладки «Акаунт» або додайте тайтл вручну.'}
             </Text>
           }
-          renderItem={({ item }) => {
-            const total = item.episodes_total != null ? ` з ${item.episodes_total}` : '';
-            const statusLabel = STATUS_LABELS[item.status] ?? item.status;
-            return (
-              <TitleCard
-                name={item.name}
-                posterUrl={item.poster_url}
-                subtitle={`Серій: ${item.episodes_current}${total} · ${statusLabel}${item.is_favorite ? ' · ★' : ''}`}
-                badge={item.has_unread ? 'NEW' : null}
-                onPress={() => void openTitle(item)}
-                onLongPress={() => onLongPress(item)}
-              />
-            );
-          }}
-          ItemSeparatorComponent={() => <View style={{ height: spacing.sm }} />}
+          renderItem={({ item }) => (
+            <TitleCard
+              name={item.name}
+              posterUrl={item.poster_url}
+              subtitle={subtitleFor(item)}
+              badge={item.has_unread ? 'NEW' : null}
+              onPress={() => openTitle(item)}
+              onLongPress={() => setSheetTitle(item)}
+            />
+          )}
+          ItemSeparatorComponent={Separator}
         />
       )}
+
+      <TitleActionsSheet
+        title={sheetTitle}
+        onClose={() => setSheetTitle(null)}
+        onSetStatus={(status) =>
+          void updateSheet(async (t) => {
+            await setTitleStatus(t.id, status);
+            return { status };
+          })
+        }
+        onToggleMute={() =>
+          void updateSheet(async (t) => {
+            const muted = !t.notify_muted;
+            await setNotifyMuted(t.id, muted);
+            return { notify_muted: muted ? 1 : 0 };
+          })
+        }
+        onSetEpisode={(episode) =>
+          void updateSheet(async (t) => ({ watched_episode: await setWatchedEpisode(t.id, episode) }))
+        }
+        onDelete={confirmDelete}
+      />
     </View>
   );
 }

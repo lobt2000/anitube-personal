@@ -10,14 +10,29 @@ import type {
 } from './types';
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
-let catalogSchemaReady = false;
+
+/** Columns added after the first release, applied in order on open. */
+const TITLE_MIGRATIONS: [string, string][] = [
+  ['is_favorite', 'INTEGER NOT NULL DEFAULT 0'],
+  // Last episode the user marked as watched (0 = none). Drives "continue watching".
+  ['watched_episode', 'INTEGER NOT NULL DEFAULT 0'],
+  // 1 = no new-episode / airing notifications for this title.
+  ['notify_muted', 'INTEGER NOT NULL DEFAULT 0'],
+  ['last_opened_at', 'TEXT'],
+];
+
+/** Anything that can run queries: the main connection or a transaction. */
+export type DbExecutor = SQLite.SQLiteDatabase;
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
   if (!dbPromise) {
     dbPromise = (async () => {
       const db = await SQLite.openDatabaseAsync('anitube_personal.db');
+      // busy_timeout: wait (instead of failing with "database is locked")
+      // while a bulk exclusive transaction holds the write lock.
       await db.execAsync(`
         PRAGMA journal_mode = WAL;
+        PRAGMA busy_timeout = 5000;
         CREATE TABLE IF NOT EXISTS titles (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           anitube_url TEXT NOT NULL UNIQUE,
@@ -94,31 +109,54 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
           name TEXT,
           hidden_at TEXT NOT NULL
         );
-      `);
-      // migrate older installs
-      const cols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(titles)');
-      if (!cols.some((c) => c.name === 'is_favorite')) {
-        await db.execAsync('ALTER TABLE titles ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0');
-      }
-      await db.execAsync(`
-        CREATE TABLE IF NOT EXISTS recommendation_hidden (
-          anitube_url TEXT PRIMARY KEY NOT NULL,
-          name TEXT,
-          hidden_at TEXT NOT NULL
+        CREATE INDEX IF NOT EXISTS idx_history_title_at ON history(title_id, at);
+        CREATE INDEX IF NOT EXISTS idx_titles_status ON titles(status);
+        -- Explicit feedback on recommendations (added / hidden), used to tune weights.
+        CREATE TABLE IF NOT EXISTS rec_feedback (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          anitube_url TEXT NOT NULL,
+          label INTEGER NOT NULL,
+          parts_json TEXT NOT NULL,
+          at TEXT NOT NULL
+        );
+        -- Cached MyAnimeList (Jikan) recommendations per MAL id.
+        CREATE TABLE IF NOT EXISTS jikan_recs_cache (
+          mal_id INTEGER PRIMARY KEY NOT NULL,
+          recs_json TEXT NOT NULL,
+          fetched_at TEXT NOT NULL
         );
       `);
+      // migrate older installs: add any missing titles columns
+      const cols = new Set(
+        (await db.getAllAsync<{ name: string }>('PRAGMA table_info(titles)')).map((c) => c.name),
+      );
+      for (const [col, ddl] of TITLE_MIGRATIONS) {
+        if (!cols.has(col)) await db.execAsync(`ALTER TABLE titles ADD COLUMN ${col} ${ddl}`);
+      }
       await db.runAsync(`UPDATE titles SET status = 'watching' WHERE status = 'ongoing'`);
       await db.runAsync(`UPDATE titles SET status = 'completed' WHERE status = 'finished'`);
-      catalogSchemaReady = true;
       return db;
     })();
+    // Let a failed open be retried instead of caching the rejection forever.
+    dbPromise.catch(() => {
+      dbPromise = null;
+    });
   }
-  const db = await dbPromise;
-  if (!catalogSchemaReady) {
-    // Schema created in opener; flag for ensureCatalogSchema short-circuit.
-    catalogSchemaReady = true;
-  }
-  return db;
+  return dbPromise;
+}
+
+/**
+ * Run `task` in one exclusive transaction on a dedicated connection.
+ * Keep tasks short: other writers wait (busy_timeout) until it commits.
+ */
+export async function withTransaction(task: (tx: DbExecutor) => Promise<void>): Promise<void> {
+  const db = await getDb();
+  await db.withExclusiveTransactionAsync(async (tx) => {
+    // The transaction runs on a fresh connection that doesn't inherit our
+    // PRAGMAs; BEGIN is deferred, so this applies before the first write lock.
+    await tx.execAsync('PRAGMA busy_timeout = 5000');
+    await task(tx);
+  });
 }
 
 function normalizeStatus(status?: TitleStatus | null): TitleStatus {
@@ -138,7 +176,7 @@ function preserveStatusOnUpdate(
     return prev;
   }
   if (total != null && total > 0 && current >= total) return 'completed';
-  return prev === 'watching' ? 'watching' : 'watching';
+  return 'watching';
 }
 
 export async function upsertTitleFromParsed(parsed: ParsedAnime): Promise<TitleRow> {
@@ -204,19 +242,21 @@ export async function upsertTitleFromParsed(parsed: ParsedAnime): Promise<TitleR
   return (await getTitleById(id))!;
 }
 
-async function replaceSimilar(
+/** Replace a title's cached «Схоже аніме» rows atomically (one transaction). */
+export async function replaceSimilar(
   titleId: number,
   similar: ParsedAnime['similar'],
 ): Promise<void> {
-  const db = await getDb();
-  await db.runAsync('DELETE FROM similar_cache WHERE from_title_id = ?', [titleId]);
-  for (const item of similar) {
-    await db.runAsync(
-      `INSERT OR IGNORE INTO similar_cache (from_title_id, related_url, related_name, related_poster)
-       VALUES (?, ?, ?, ?)`,
-      [titleId, item.url, item.name, item.posterUrl],
-    );
-  }
+  await withTransaction(async (tx) => {
+    await tx.runAsync('DELETE FROM similar_cache WHERE from_title_id = ?', [titleId]);
+    for (const item of similar) {
+      await tx.runAsync(
+        `INSERT OR IGNORE INTO similar_cache (from_title_id, related_url, related_name, related_poster)
+         VALUES (?, ?, ?, ?)`,
+        [titleId, item.url, item.name, item.posterUrl],
+      );
+    }
+  });
 }
 
 export async function getTitleById(id: number): Promise<TitleRow | null> {
@@ -257,21 +297,21 @@ export async function listTitles(
 /** Replace stored "Озв+Суб" (and similar badges) with the catalog title. */
 export async function healPlaceholderTitles(): Promise<number> {
   const db = await getDb();
-  const rows = await db.getAllAsync<{ id: number; name: string; anitube_url: string }>(
-    'SELECT id, name, anitube_url FROM titles',
+  // One joined read instead of a catalog lookup per title.
+  const rows = await db.getAllAsync<{ id: number; name: string; catalog_name: string | null }>(
+    `SELECT t.id, t.name, c.name AS catalog_name
+     FROM titles t LEFT JOIN catalog c ON c.anitube_url = t.anitube_url`,
   );
-  let fixed = 0;
-  for (const row of rows) {
-    if (!isPlaceholderTitle(row.name)) continue;
-    const catalog = await db.getFirstAsync<{ name: string }>(
-      'SELECT name FROM catalog WHERE anitube_url = ?',
-      [row.anitube_url],
-    );
-    if (!catalog || isPlaceholderTitle(catalog.name)) continue;
-    await db.runAsync('UPDATE titles SET name = ? WHERE id = ?', [catalog.name, row.id]);
-    fixed += 1;
+  const fixes = rows.filter(
+    (row) =>
+      isPlaceholderTitle(row.name) &&
+      row.catalog_name != null &&
+      !isPlaceholderTitle(row.catalog_name),
+  );
+  for (const row of fixes) {
+    await db.runAsync('UPDATE titles SET name = ? WHERE id = ?', [row.catalog_name, row.id]);
   }
-  return fixed;
+  return fixes.length;
 }
 
 export async function upsertFromListItem(
@@ -426,34 +466,46 @@ export async function applyEpisodeUpdate(
   const now = new Date().toISOString();
   const nextName = isPlaceholderTitle(name) ? existing.name : name;
 
+  const genresJson = JSON.stringify(genres);
+  const unread = increased ? 1 : existing.has_unread;
+  const lastNotified = increased ? nextCurrent : existing.last_notified_episodes;
+
   await db.runAsync(
     `UPDATE titles SET
       news_id = ?, name = ?, poster_url = ?, genres_json = ?,
       episodes_current = ?, episodes_total = ?, last_checked_at = ?,
-      status = ?, has_unread = CASE WHEN ? THEN 1 ELSE has_unread END
+      status = ?, has_unread = ?, last_notified_episodes = ?
      WHERE id = ?`,
     [
       newsId,
       nextName,
       posterUrl,
-      JSON.stringify(genres),
+      genresJson,
       nextCurrent,
       nextTotal,
       now,
       status,
-      increased ? 1 : 0,
+      unread,
+      lastNotified,
       id,
     ],
   );
 
-  if (increased) {
-    await db.runAsync('UPDATE titles SET last_notified_episodes = ? WHERE id = ?', [
-      nextCurrent,
-      id,
-    ]);
-  }
-
-  return { increased, title: (await getTitleById(id))! };
+  // Build the row locally instead of re-reading it.
+  const title: TitleRow = {
+    ...existing,
+    news_id: newsId,
+    name: nextName,
+    poster_url: posterUrl,
+    genres_json: genresJson,
+    episodes_current: nextCurrent,
+    episodes_total: nextTotal,
+    last_checked_at: now,
+    status,
+    has_unread: unread,
+    last_notified_episodes: lastNotified,
+  };
+  return { increased, title };
 }
 
 export async function addHistory(
@@ -462,13 +514,23 @@ export async function addHistory(
   note?: string,
 ): Promise<void> {
   const db = await getDb();
+  const at = new Date().toISOString();
   await db.runAsync(
     `INSERT INTO history (title_id, event, at, note) VALUES (?, ?, ?, ?)`,
-    [titleId, event, new Date().toISOString(), note ?? null],
+    [titleId, event, at, note ?? null],
   );
+  if (event === 'opened') {
+    await db.runAsync('UPDATE titles SET last_opened_at = ? WHERE id = ?', [at, titleId]);
+  }
 }
 
-export async function listHistory(limit = 100): Promise<Array<HistoryRow & { name: string; poster_url: string | null; anitube_url: string }>> {
+export type HistoryListItem = HistoryRow & {
+  name: string;
+  poster_url: string | null;
+  anitube_url: string;
+};
+
+export async function listHistory(limit = 100): Promise<HistoryListItem[]> {
   const db = await getDb();
   // One row per title: latest open/watch event only.
   return db.getAllAsync(
@@ -493,8 +555,50 @@ export async function listSimilarCached(): Promise<SimilarRow[]> {
 }
 
 export async function getTrackedUrls(): Promise<Set<string>> {
-  const titles = await listTitles('all');
-  return new Set(titles.map((t) => t.anitube_url));
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ anitube_url: string }>('SELECT anitube_url FROM titles');
+  return new Set(rows.map((r) => r.anitube_url));
+}
+
+export type TitleStatusCounts = {
+  watching: number;
+  completed: number;
+  planned: number;
+  favorites: number;
+  /**
+   * Changes whenever any title's status/favorite flag changes, not just the
+   * per-status totals (moving one title watching→completed and another
+   * completed→watching keeps the counts equal but must still bust caches).
+   */
+  signature: string;
+};
+
+/** One aggregate query instead of loading every list just to count it. */
+export async function countTitlesByStatus(): Promise<TitleStatusCounts> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{
+    watching: number | null;
+    completed: number | null;
+    planned: number | null;
+    favorites: number | null;
+    sig: number | null;
+  }>(
+    `SELECT
+       SUM(status IN ('watching','ongoing')) AS watching,
+       SUM(status IN ('completed','finished')) AS completed,
+       SUM(status = 'planned') AS planned,
+       SUM(is_favorite = 1) AS favorites,
+       -- id × status code (not id + code) so swapping two titles' statuses changes the sum
+       SUM(id * (unicode(status) * 16 + length(status) + is_favorite * 7919)) AS sig
+     FROM titles`,
+  );
+  return {
+    watching: row?.watching ?? 0,
+    completed: row?.completed ?? 0,
+    planned: row?.planned ?? 0,
+    favorites: row?.favorites ?? 0,
+    signature: String(row?.sig ?? 0),
+  };
 }
 
 export async function hideRecommendation(
@@ -532,4 +636,56 @@ export function parseGenres(row: TitleRow): string[] {
   } catch {
     return [];
   }
+}
+// ---------------------------------------------------------------------------
+// Episode progress, per-title mute
+
+/**
+ * Clamp to [0, episodes_current] so progress never runs ahead of what's out
+ * (no upper clamp when the released count is unknown, i.e. 0).
+ */
+export async function setWatchedEpisode(id: number, episode: number): Promise<number> {
+  const db = await getDb();
+  const ep = Math.max(0, Math.round(episode));
+  await db.runAsync(
+    `UPDATE titles SET watched_episode =
+       CASE WHEN episodes_current > 0 THEN MIN(?, episodes_current) ELSE ? END
+     WHERE id = ?`,
+    [ep, ep, id],
+  );
+  const row = await db.getFirstAsync<{ watched_episode: number }>(
+    'SELECT watched_episode FROM titles WHERE id = ?',
+    [id],
+  );
+  return row?.watched_episode ?? 0;
+}
+
+export async function setNotifyMuted(id: number, muted: boolean): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE titles SET notify_muted = ? WHERE id = ?', [muted ? 1 : 0, id]);
+}
+
+/**
+ * "Continue watching": titles in the watching list with unwatched released
+ * episodes, most recently opened first. Titles never opened in the app but
+ * with progress or new episodes follow, newest-updated first.
+ */
+export async function listContinueWatching(): Promise<TitleRow[]> {
+  const db = await getDb();
+  return db.getAllAsync<TitleRow>(
+    `SELECT * FROM titles
+     WHERE status IN ('watching','ongoing')
+       AND episodes_current > watched_episode
+       AND (watched_episode > 0 OR last_opened_at IS NOT NULL OR has_unread = 1)
+     ORDER BY last_opened_at IS NULL, last_opened_at DESC, has_unread DESC, last_checked_at DESC`,
+  );
+}
+
+/** Last time each title was opened in the player (for recency-weighted taste). */
+export async function listLastOpened(): Promise<Map<number, string>> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ id: number; last_opened_at: string }>(
+    'SELECT id, last_opened_at FROM titles WHERE last_opened_at IS NOT NULL',
+  );
+  return new Map(rows.map((r) => [r.id, r.last_opened_at]));
 }

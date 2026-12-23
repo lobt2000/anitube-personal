@@ -12,12 +12,11 @@ import {
 import { TitleCard } from '../components/TitleCard';
 import type { SearchResult } from '../db/types';
 import { searchAnime } from '../anitube/fetch';
-import { useAppNav } from '../navigation/AppShell';
+import { openWatch } from '../navigation/watch';
 import { addTitleByUrl } from '../services/updater';
 import { colors, spacing } from '../theme';
 
 export function AddScreen() {
-  const { openWatch } = useAppNav();
   const [url, setUrl] = useState('');
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);

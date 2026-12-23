@@ -12,7 +12,7 @@ import {
 import { runAniHubMapBatch } from '../anihub/map';
 import { TitleCard } from '../components/TitleCard';
 import { hideRecommendation } from '../db/database';
-import { useAppNav } from '../navigation/AppShell';
+import { openWatch } from '../navigation/watch';
 import { ensureBundledCatalogImported } from '../services/catalogBootstrap';
 import { syncCatalogIncremental } from '../services/catalogSync';
 import {
@@ -22,8 +22,11 @@ import {
   invalidateRecommendationsCache,
   loadCachedRecommendations,
   recommendationsFingerprint,
+  recordRecFeedback,
   saveRecommendationsCache,
   updateCachedRecommendations,
+  warmMalRecommendations,
+  type HistorySourceStats,
   type Recommendation,
 } from '../services/recommendations';
 import { addTitleByUrl } from '../services/updater';
@@ -31,6 +34,8 @@ import { colors, spacing } from '../theme';
 
 const COLD_START_THRESHOLD = 3;
 const TOP_GENRE_CHIPS = 8;
+
+const Separator = () => <View style={{ height: spacing.sm }} />;
 
 type CompletionFilter = 'all' | 'ongoing';
 
@@ -73,7 +78,6 @@ function formatBuiltAt(iso: string): string {
 }
 
 export function ForYouScreen() {
-  const { openWatch } = useAppNav();
   const aniHubBatchStarted = useRef(false);
   const [items, setItems] = useState<Recommendation[]>([]);
   const [loading, setLoading] = useState(true);
@@ -86,35 +90,41 @@ export function ForYouScreen() {
   const [genreFilter, setGenreFilter] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
 
-  const applyStatsBanner = (
-    stats: Awaited<ReturnType<typeof countHistorySources>>,
-    count: number,
-    cachedAt?: string,
-  ) => {
-    const tasteCount = stats.watching + stats.completed + stats.planned;
-    setColdStart(tasteCount < COLD_START_THRESHOLD);
-    const base = `Переглядаю ${stats.watching}, Переглянуто ${stats.completed}, Заплановано ${stats.planned} · показ ${count}`;
-    setInfo(
-      cachedAt
-        ? `${base} · з кешу (${formatBuiltAt(cachedAt)})`
-        : base,
-    );
-  };
+  const itemsRef = useRef<Recommendation[]>([]);
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
-  const persistAndShow = async (recs: Recommendation[]) => {
-    setItems(recs);
-    setFromCache(false);
-    const stats = await countHistorySources();
-    await saveRecommendationsCache(recs, recommendationsFingerprint(stats));
-    applyStatsBanner(stats, recs.length);
-  };
+  const applyStatsBanner = useCallback(
+    (stats: HistorySourceStats, count: number, cachedAt?: string) => {
+      const tasteCount = stats.watching + stats.completed + stats.planned;
+      setColdStart(tasteCount < COLD_START_THRESHOLD);
+      const base = `Переглядаю ${stats.watching}, Переглянуто ${stats.completed}, Заплановано ${stats.planned} · показ ${count}`;
+      setInfo(cachedAt ? `${base} · з кешу (${formatBuiltAt(cachedAt)})` : base);
+    },
+    [],
+  );
+
+  const persistAndShow = useCallback(
+    async (recs: Recommendation[]) => {
+      setItems(recs);
+      setFromCache(false);
+      const stats = await countHistorySources();
+      await saveRecommendationsCache(recs, recommendationsFingerprint(stats));
+      applyStatsBanner(stats, recs.length);
+    },
+    [applyStatsBanner],
+  );
 
   const startAniHubBatch = useCallback(() => {
     if (aniHubBatchStarted.current) return;
     aniHubBatchStarted.current = true;
+    // Map a few more titles to AniHub/MAL, then pre-fetch MAL "also liked" lists.
+    // Either result changes what the next build can find, so drop the cache.
     void runAniHubMapBatch()
-      .then(({ mapped, enriched }) => {
-        if (mapped > 0 || enriched > 0) return invalidateRecommendationsCache();
+      .then(async ({ mapped, enriched }) => {
+        const warmed = await warmMalRecommendations().catch(() => 0);
+        if (mapped > 0 || enriched > 0 || warmed > 0) await invalidateRecommendationsCache();
       })
       .catch(() => undefined);
   }, []);
@@ -180,7 +190,7 @@ export function ForYouScreen() {
       setEnriching(false);
       setLoading(false);
     }
-  }, [startAniHubBatch]);
+  }, [startAniHubBatch, applyStatsBanner, persistAndShow]);
 
   useEffect(() => {
     const t = setTimeout(() => void load(false), 0);
@@ -218,11 +228,10 @@ export function ForYouScreen() {
   }, [items, completionFilter, genreFilter, typeFilter]);
 
   const removeFromList = async (url: string) => {
-    setItems((prev) => {
-      const next = prev.filter((i) => i.url !== url);
-      void updateCachedRecommendations(next);
-      return next;
-    });
+    const next = itemsRef.current.filter((i) => i.url !== url);
+    itemsRef.current = next;
+    setItems(next);
+    await updateCachedRecommendations(next);
   };
 
   /** Preview only — do not add to any list. Use «В план» / «Дивлюсь» to track. */
@@ -238,6 +247,7 @@ export function ForYouScreen() {
     setBusyUrl(item.url);
     try {
       await addTitleByUrl(item.url, { status: 'planned' });
+      void recordRecFeedback(item, 1).catch(() => undefined);
       await removeFromList(item.url);
     } catch (error) {
       Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
@@ -250,6 +260,7 @@ export function ForYouScreen() {
     setBusyUrl(item.url);
     try {
       const title = await addTitleByUrl(item.url, { status: 'watching' });
+      void recordRecFeedback(item, 1).catch(() => undefined);
       openWatch({
         titleId: title.id,
         url: title.anitube_url,
@@ -267,6 +278,7 @@ export function ForYouScreen() {
     setBusyUrl(item.url);
     try {
       await hideRecommendation(item.url, item.name);
+      void recordRecFeedback(item, 0).catch(() => undefined);
       await removeFromList(item.url);
     } catch (error) {
       Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
@@ -372,7 +384,7 @@ export function ForYouScreen() {
         data={filtered}
         keyExtractor={(item) => item.url}
         contentContainerStyle={filtered.length ? undefined : styles.emptyContainer}
-        ItemSeparatorComponent={() => <View style={{ height: spacing.sm }} />}
+        ItemSeparatorComponent={Separator}
         ListEmptyComponent={
           <Text style={styles.empty}>
             {items.length

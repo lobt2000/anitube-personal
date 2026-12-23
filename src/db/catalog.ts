@@ -4,11 +4,29 @@ import type {
   CatalogRow,
   CatalogCompletion,
 } from './types';
-import { getDb } from './database';
+import { getDb, withTransaction, type DbExecutor } from './database';
 
 export const CATALOG_ASSET_VERSION_KEY = 'catalog_asset_version';
 
-export async function ensureCatalogSchema(): Promise<void> {
+/** Rows written per transaction during bulk import (keeps the write lock short). */
+const UPSERT_CHUNK = 400;
+/** SQLite's default max host parameters is 999; stay well below it. */
+const IN_CHUNK = 500;
+
+let catalogSchemaPromise: Promise<void> | null = null;
+
+/** getDb() already creates these tables; this only guards very old installs, once. */
+export function ensureCatalogSchema(): Promise<void> {
+  if (!catalogSchemaPromise) {
+    catalogSchemaPromise = createCatalogSchema().catch((error) => {
+      catalogSchemaPromise = null;
+      throw error;
+    });
+  }
+  return catalogSchemaPromise;
+}
+
+async function createCatalogSchema(): Promise<void> {
   const db = await getDb();
   await db.execAsync(`
     CREATE TABLE IF NOT EXISTS catalog (
@@ -110,6 +128,14 @@ export async function upsertCatalogEntry(entry: CatalogEntry): Promise<{
   await ensureCatalogSchema();
   const db = await getDb();
   const existing = await getCatalogByUrl(entry.url);
+  return writeCatalogEntry(db, entry, existing);
+}
+
+async function writeCatalogEntry(
+  db: DbExecutor,
+  entry: CatalogEntry,
+  existing: CatalogRow | null,
+): Promise<{ inserted: boolean; changed: boolean }> {
   const categoriesJson = stringifyArr(entry.categories);
   const translationsJson = stringifyArr(entry.translations);
   const voiceJson = stringifyArr(entry.voiceActors);
@@ -198,13 +224,44 @@ export async function upsertCatalogEntries(entries: CatalogEntry[]): Promise<{
   let inserted = 0;
   let changed = 0;
   let unchanged = 0;
-  for (const entry of entries) {
-    const r = await upsertCatalogEntry(entry);
-    if (r.inserted) inserted += 1;
-    else if (r.changed) changed += 1;
-    else unchanged += 1;
+  if (!entries.length) return { inserted, changed, unchanged };
+
+  // Last occurrence wins; duplicates would otherwise INSERT twice (UNIQUE violation).
+  entries = [...new Map(entries.map((e) => [e.url, e])).values()];
+
+  await ensureCatalogSchema();
+  // One read for all existing rows instead of a SELECT per entry...
+  const existing = await getCatalogRowsByUrls(entries.map((e) => e.url));
+
+  // ...and batched transactions instead of one implicit commit (fsync) per row.
+  // For the ~3.8k-row bundled import this is the difference between minutes and seconds.
+  for (let i = 0; i < entries.length; i += UPSERT_CHUNK) {
+    const chunk = entries.slice(i, i + UPSERT_CHUNK);
+    await withTransaction(async (tx) => {
+      for (const entry of chunk) {
+        const r = await writeCatalogEntry(tx, entry, existing.get(entry.url) ?? null);
+        if (r.inserted) inserted += 1;
+        else if (r.changed) changed += 1;
+        else unchanged += 1;
+      }
+    });
   }
   return { inserted, changed, unchanged };
+}
+
+async function getCatalogRowsByUrls(urls: string[]): Promise<Map<string, CatalogRow>> {
+  const db = await getDb();
+  const out = new Map<string, CatalogRow>();
+  const unique = [...new Set(urls)];
+  for (let i = 0; i < unique.length; i += IN_CHUNK) {
+    const part = unique.slice(i, i + IN_CHUNK);
+    const rows = await db.getAllAsync<CatalogRow>(
+      `SELECT * FROM catalog WHERE anitube_url IN (${part.map(() => '?').join(',')})`,
+      part,
+    );
+    for (const row of rows) out.set(row.anitube_url, row);
+  }
+  return out;
 }
 
 export async function getCatalogMeta(): Promise<CatalogMeta> {
@@ -282,8 +339,11 @@ export async function listCatalog(options?: {
   );
 }
 
+/** Whole catalog, unsorted (skips the ORDER BY name sort when order doesn't matter). */
 export async function listAllCatalogEntries(): Promise<CatalogEntry[]> {
-  const rows = await listCatalog({ limit: 100_000 });
+  await ensureCatalogSchema();
+  const db = await getDb();
+  const rows = await db.getAllAsync<CatalogRow>('SELECT * FROM catalog');
   return rows.map(catalogRowToEntry);
 }
 

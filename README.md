@@ -6,13 +6,37 @@ Not for Play Store. Sideload only.
 
 ## Features
 
-- Ongoing list with NEW badge
-- Add by AniTube URL or site search
-- Pull-to-refresh + startup update check
-- Local notifications on new episodes
-- Best-effort background fetch
-- Watch via WebView (site player)
-- History + For You recommendations
+- Lists with NEW badge, episode progress and a «Продовжити» (continue watching) view
+- Long-press a title: status, progress, mute notifications, delete
+- Add by AniTube URL or site search; import your AniTube lists (nickname or profile link)
+- Pull-to-refresh + startup update check; best-effort background checks (`expo-background-task`)
+- Local notifications on new episodes (per-title mute) + AniHub airing reminders
+- «Розклад»: airing calendar for the next two weeks (AniHub)
+- Watch via WebView (site player), with an episode stepper
+- History + «Для вас» recommendations
+- Backup / restore of lists, progress and history as JSON (Акаунт)
+
+## Recommendations («Для вас»)
+
+Content-based scoring against your lists (`src/services/recommendationScoring.ts`):
+
+- Genre and dub-team overlap weighted by rarity (IDF): sharing a niche genre/team counts more.
+- Anchors weighted by list (Переглядаю > Переглянуто > Заплановано), ★, and how recently you opened them.
+- Extra signals: AniTube «Схоже аніме», AniHub similar, MyAnimeList “also liked” (Jikan, cached 7 days; needs the title mapped via AniHub).
+- Dropped and hidden titles push similar genres down.
+- Your «Дивлюсь / В план / Приховати» choices tune per-signal weights (after ≥5 of each).
+- MMR re-ranking keeps the list varied.
+
+## Development
+
+Navigation uses **Expo Router** (`src/app/`). Native modules changed (router, safe-area, background-task,
+document-picker, sharing), so an **existing APK / dev build must be rebuilt** — Expo Go won't match.
+
+```bash
+npm test             # unit tests (scripts/test-*.ts, plain Node ≥ 23)
+npm run typecheck
+npm run lint
+```
 
 ## Run (Expo Go / dev)
 
@@ -33,9 +57,10 @@ scripts\build-apk.bat
 
 Output:
 - `android\app\build\outputs\apk\release\app-release.apk`
-- `anitube-personal-release.apk` (copy in project root)
+- `anitube-personal-release.apk` (copy in project root, git-ignored)
 
-Install on your phone (enable install from unknown sources).
+Install on your phone (enable install from unknown sources). To share a build, attach the APK to a
+GitHub Release rather than committing it.
 
 Or with EAS:
 

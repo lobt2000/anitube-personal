@@ -10,7 +10,13 @@ import {
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
-import { LIST_DEFS, isLoggedInHtml, listPageUrl } from '../anitube/lists';
+import {
+  LIST_DEFS,
+  isLoggedInHtml,
+  listPageUrl,
+  normalizeUsername,
+  usernameFromUrl,
+} from '../anitube/lists';
 import { SITE_ORIGIN, USER_AGENT } from '../anitube/constants';
 import { getCatalogMeta } from '../db/catalog';
 import { getSetting, setSetting, upsertFromListItem } from '../db/database';
@@ -19,6 +25,7 @@ import {
   ensureBundledCatalogImported,
   exportWikiToDocuments,
 } from '../services/catalogBootstrap';
+import { exportBackup, importBackup } from '../services/backup';
 import { syncCatalogIncremental } from '../services/catalogSync';
 import { colors, spacing } from '../theme';
 
@@ -179,6 +186,23 @@ const SCRAPE_JS = `
       || bodyText.match(/Всього\\s*:?\\s*(\\d+)/i);
     if (cm) totalCount = parseInt(cm[1], 10);
 
+    // Own profile link: look near the logout link first (comments contain other users' links).
+    var profileHref = null;
+    try {
+      var logout = document.querySelector('a[href*="logout"]');
+      var scope = logout;
+      for (var up = 0; up < 4 && scope && !profileHref; up++) {
+        scope = scope.parentElement;
+        if (!scope) break;
+        var own = scope.querySelector('a[href*="/user/"]');
+        if (own) profileHref = own.getAttribute('href');
+      }
+      if (!profileHref) {
+        var panel = document.querySelector('.log_links a[href*="/user/"], .login_block a[href*="/user/"], .loginbox a[href*="/user/"]');
+        if (panel) profileHref = panel.getAttribute('href');
+      }
+    } catch (e) {}
+
     var mylists = null;
     try {
       if (typeof MyLists !== 'undefined' && MyLists) {
@@ -198,6 +222,7 @@ const SCRAPE_JS = `
       hasNext: hasNext,
       totalCount: totalCount,
       mylists: mylists,
+      profileHref: profileHref,
       loggedIn: !!(document.querySelector('a[href*=\"logout\"], a[href*=\"action=logout\"]') || (document.body && /вийти/i.test(document.body.innerText || '')))
     }));
   } catch (e) {
@@ -248,7 +273,7 @@ export function AccountScreen() {
   }, [username]);
 
   const queue = useMemo(() => {
-    const user = username.trim();
+    const user = normalizeUsername(username);
     if (!user) return [] as ImportJob[];
     const listJobs: ImportJob[] = LIST_DEFS.map((d) => ({
       path: d.path,
@@ -295,13 +320,14 @@ export function AccountScreen() {
   };
 
   const startImport = useCallback(() => {
-    const user = username.trim();
+    const user = normalizeUsername(username);
     if (!user) {
       Alert.alert('Потрібен нік', 'Вкажіть ваш логін AniTube (як у профілі /user/ІМʼЯ).');
       return;
     }
     void setSetting('anitube_username', user);
     usernameRef.current = user;
+    setUsername(user);
     jobsRef.current = queue.map((j) => ({
       ...j,
       seenUrls: new Set<string>(),
@@ -323,7 +349,7 @@ export function AccountScreen() {
   const advanceOrFinish = useCallback(() => {
     jobsRef.current.shift();
     const next = jobsRef.current[0];
-    const user = usernameRef.current.trim();
+    const user = normalizeUsername(usernameRef.current);
     if (!next) {
       setPhaseSafe('done');
       setStatusText(`Готово. Імпортовано записів: ${importedRef.current}`);
@@ -347,6 +373,7 @@ export function AccountScreen() {
       hasNext?: boolean;
       totalCount?: number | null;
       mylists?: string | null;
+      profileHref?: string | null;
       loggedIn?: boolean;
       message?: string;
     };
@@ -368,8 +395,9 @@ export function AccountScreen() {
     if (currentPhase === 'login') {
       const htmlProbe = `${data.href || ''} ${data.title || ''}`;
       if (data.loggedIn || isLoggedInHtml(htmlProbe) || data.mylists) {
-        const fromHref = (data.href || '').match(/\/mylists\/([^/]+)\//i)?.[1];
-        const detected = fromHref ? decodeURIComponent(fromHref) : null;
+        const detected =
+          (data.href && /\/mylists\//i.test(data.href) ? usernameFromUrl(data.href) : null) ??
+          (data.profileHref ? usernameFromUrl(data.profileHref) : null);
         if (detected) {
           setUsername(detected);
           usernameRef.current = detected;
@@ -409,7 +437,7 @@ export function AccountScreen() {
         if (retries <= 3) {
           setStatusText(`Імпорт: ${job.label} — переходжу на стор. ${pageFromJob}…`);
           loadListUrl(
-            listPageUrl(usernameRef.current.trim(), job.path, pageFromJob),
+            listPageUrl(normalizeUsername(usernameRef.current), job.path, pageFromJob),
             pageFromJob,
             retries >= 2,
           );
@@ -493,7 +521,7 @@ export function AccountScreen() {
         );
         // In-place navigation — no remount, no ?query (that broke pagination).
         loadListUrl(
-          listPageUrl(usernameRef.current.trim(), job.path, job.page),
+          listPageUrl(normalizeUsername(usernameRef.current), job.path, job.page),
           job.page,
           false,
         );
@@ -555,6 +583,51 @@ export function AccountScreen() {
     }
   };
 
+  const runBackupExport = async () => {
+    setCatalogBusy(true);
+    try {
+      const { titles } = await exportBackup();
+      setCatalogInfo(`Резервну копію створено: ${titles} тайтлів`);
+    } catch (error) {
+      Alert.alert('Резервна копія', error instanceof Error ? error.message : String(error));
+    } finally {
+      setCatalogBusy(false);
+    }
+  };
+
+  const runBackupImport = () => {
+    Alert.alert(
+      'Відновити з копії?',
+      'Дані з файлу буде обʼєднано з поточними (нічого не видаляється). Статуси та ★ беруться з копії.',
+      [
+        { text: 'Скасувати', style: 'cancel' },
+        {
+          text: 'Вибрати файл',
+          onPress: () => {
+            void (async () => {
+              setCatalogBusy(true);
+              try {
+                const r = await importBackup();
+                if (r) {
+                  Alert.alert(
+                    'Відновлено',
+                    `Тайтлів: ${r.titles}\nПодій історії: ${r.history}\nПриховано: ${r.hidden}`,
+                  );
+                  const saved = await getSetting('anitube_username');
+                  if (saved && !usernameRef.current) setUsername(saved);
+                }
+              } catch (error) {
+                Alert.alert('Відновлення', error instanceof Error ? error.message : String(error));
+              } finally {
+                setCatalogBusy(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
   const runWikiExport = async () => {
     setCatalogBusy(true);
     try {
@@ -584,7 +657,7 @@ export function AccountScreen() {
         onChangeText={setUsername}
         autoCapitalize="none"
         autoCorrect={false}
-        placeholder="наприклад MyNick"
+        placeholder="нік або посилання на профіль"
         placeholderTextColor={colors.textMuted}
         style={styles.input}
       />
@@ -627,6 +700,24 @@ export function AccountScreen() {
           onPress={() => void runWikiExport()}
         >
           <Text style={styles.buttonText}>Експорт wiki</Text>
+        </Pressable>
+      </View>
+
+      <Text style={styles.label}>Резервна копія списків (JSON)</Text>
+      <View style={styles.row}>
+        <Pressable
+          style={[styles.button, styles.secondary, catalogBusy && styles.disabled]}
+          disabled={catalogBusy}
+          onPress={() => void runBackupExport()}
+        >
+          <Text style={styles.buttonText}>Зберегти копію</Text>
+        </Pressable>
+        <Pressable
+          style={[styles.button, styles.secondary, catalogBusy && styles.disabled]}
+          disabled={catalogBusy}
+          onPress={runBackupImport}
+        >
+          <Text style={styles.buttonText}>Відновити</Text>
         </Pressable>
       </View>
 

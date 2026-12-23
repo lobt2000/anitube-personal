@@ -37,7 +37,7 @@ async function main() {
 
   await applyAniHubMapMigrations(wrap(db));
 
-  const cols = db.prepare('PRAGMA table_info(anihub_map)').all() as Array<{ name: string }>;
+  const cols = db.prepare('PRAGMA table_info(anihub_map)').all() as { name: string }[];
   const names = new Set(cols.map((c) => c.name));
   assert.ok(names.has('mal_id'), 'mal_id column must exist after migration');
   assert.ok(names.has('description'), 'description column must exist after migration');

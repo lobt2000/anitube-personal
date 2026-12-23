@@ -39,8 +39,10 @@
           "color": "#3db8a0"
         }
       ],
-      "expo-background-fetch",
-      "expo-asset"
+      "expo-asset",
+      "expo-router",
+      "expo-background-task",
+      "expo-sharing"
     ]
   }
 }
