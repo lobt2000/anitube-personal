@@ -1,5 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import { isPlaceholderTitle } from '../anitube/parser';
+import { orderByFor, type ListSort } from '../lib/listSort';
 import type {
   HistoryEvent,
   HistoryRow,
@@ -19,6 +20,8 @@ const TITLE_MIGRATIONS: [string, string][] = [
   // 1 = no new-episode / airing notifications for this title.
   ['notify_muted', 'INTEGER NOT NULL DEFAULT 0'],
   ['last_opened_at', 'TEXT'],
+  // When the released episode count last grew (drives the "recently updated" sort).
+  ['last_episode_at', 'TEXT'],
 ];
 
 /** Anything that can run queries: the main connection or a transaction. */
@@ -266,32 +269,41 @@ export async function getTitleById(id: number): Promise<TitleRow | null> {
 
 export async function listTitles(
   status?: TitleStatus | 'all' | 'favorites',
+  sort?: ListSort,
 ): Promise<TitleRow[]> {
   const db = await getDb();
+  // 'new_first' is the default: each list keeps its own built-in order.
+  const custom = sort && sort !== 'new_first' ? orderByFor(sort) : null;
   if (!status || status === 'all') {
     return db.getAllAsync<TitleRow>(
-      `SELECT * FROM titles ORDER BY has_unread DESC, datetime(last_checked_at) DESC, name ASC`,
+      `SELECT * FROM titles ORDER BY ${custom ?? 'has_unread DESC, datetime(last_checked_at) DESC, name ASC'}`,
     );
   }
   if (status === 'favorites') {
     return db.getAllAsync<TitleRow>(
-      `SELECT * FROM titles WHERE is_favorite = 1 ORDER BY name ASC`,
+      `SELECT * FROM titles WHERE is_favorite = 1 ORDER BY ${custom ?? 'name ASC'}`,
     );
   }
   if (status === 'watching' || status === 'ongoing') {
     return db.getAllAsync<TitleRow>(
-      `SELECT * FROM titles WHERE status IN ('watching','ongoing') ORDER BY has_unread DESC, name ASC`,
+      `SELECT * FROM titles WHERE status IN ('watching','ongoing') ORDER BY ${custom ?? 'has_unread DESC, name ASC'}`,
     );
   }
   if (status === 'completed' || status === 'finished') {
     return db.getAllAsync<TitleRow>(
-      `SELECT * FROM titles WHERE status IN ('completed','finished') ORDER BY name ASC`,
+      `SELECT * FROM titles WHERE status IN ('completed','finished') ORDER BY ${custom ?? 'name ASC'}`,
     );
   }
   return db.getAllAsync<TitleRow>(
-    `SELECT * FROM titles WHERE status = ? ORDER BY has_unread DESC, datetime(last_checked_at) DESC, name ASC`,
+    `SELECT * FROM titles WHERE status = ? ORDER BY ${custom ?? 'has_unread DESC, datetime(last_checked_at) DESC, name ASC'}`,
     [status],
   );
+}
+
+export async function countTitles(): Promise<number> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM titles');
+  return row?.count ?? 0;
 }
 
 /** Replace stored "Озв+Суб" (and similar badges) with the catalog title. */
@@ -421,6 +433,11 @@ export async function getSetting(key: string): Promise<string | null> {
   return row?.value ?? null;
 }
 
+/** ISO time of the last finished update scan (null before the first one). */
+export async function getLastUpdateCheckAt(): Promise<string | null> {
+  return getSetting('last_update_check_at');
+}
+
 export async function setTitleStatus(id: number, status: TitleStatus): Promise<void> {
   const db = await getDb();
   await db.runAsync('UPDATE titles SET status = ? WHERE id = ?', [status, id]);
@@ -474,7 +491,8 @@ export async function applyEpisodeUpdate(
     `UPDATE titles SET
       news_id = ?, name = ?, poster_url = ?, genres_json = ?,
       episodes_current = ?, episodes_total = ?, last_checked_at = ?,
-      status = ?, has_unread = ?, last_notified_episodes = ?
+      status = ?, has_unread = ?, last_notified_episodes = ?,
+      last_episode_at = COALESCE(?, last_episode_at)
      WHERE id = ?`,
     [
       newsId,
@@ -487,6 +505,7 @@ export async function applyEpisodeUpdate(
       status,
       unread,
       lastNotified,
+      increased ? now : null,
       id,
     ],
   );
@@ -504,6 +523,7 @@ export async function applyEpisodeUpdate(
     status,
     has_unread: unread,
     last_notified_episodes: lastNotified,
+    last_episode_at: increased ? now : existing.last_episode_at,
   };
   return { increased, title };
 }
@@ -670,14 +690,18 @@ export async function setNotifyMuted(id: number, muted: boolean): Promise<void> 
  * episodes, most recently opened first. Titles never opened in the app but
  * with progress or new episodes follow, newest-updated first.
  */
-export async function listContinueWatching(): Promise<TitleRow[]> {
+export async function listContinueWatching(sort?: ListSort): Promise<TitleRow[]> {
   const db = await getDb();
+  const order =
+    sort && sort !== 'new_first'
+      ? orderByFor(sort)
+      : 'last_opened_at IS NULL, last_opened_at DESC, has_unread DESC, last_checked_at DESC';
   return db.getAllAsync<TitleRow>(
     `SELECT * FROM titles
      WHERE status IN ('watching','ongoing')
        AND episodes_current > watched_episode
        AND (watched_episode > 0 OR last_opened_at IS NOT NULL OR has_unread = 1)
-     ORDER BY last_opened_at IS NULL, last_opened_at DESC, has_unread DESC, last_checked_at DESC`,
+     ORDER BY ${order}`,
   );
 }
 

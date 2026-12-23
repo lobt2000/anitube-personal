@@ -29,6 +29,7 @@ export interface TitleRow {
   watched_episode: number;
   notify_muted: number;
   last_opened_at: string | null;
+  last_episode_at: string | null;
 }
 
 export interface HistoryRow {

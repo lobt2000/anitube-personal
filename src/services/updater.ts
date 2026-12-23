@@ -11,6 +11,7 @@ import {
   healPlaceholderTitles,
   listTitles,
   replaceSimilar,
+  setSetting,
   setTitleStatus,
   upsertTitleFromParsed,
 } from '../db/database';
@@ -111,6 +112,11 @@ export async function checkAllTitlesForUpdates(options?: {
           worker(),
         ),
       );
+      try {
+        await setSetting('last_update_check_at', new Date().toISOString());
+      } catch {
+        // Only feeds the "checked ago" label; must not break the scan.
+      }
       try {
         await healPlaceholderTitles();
       } catch {
