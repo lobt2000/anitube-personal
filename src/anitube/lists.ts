@@ -22,8 +22,43 @@ export const STATUS_LABELS: Record<TitleStatus, string> = {
   finished: 'Переглянуто',
 };
 
+/** decodeURIComponent that never throws; DLE encodes spaces in /user/ links as "+". */
+function safeDecode(segment: string): string {
+  const plusAsSpace = segment.replace(/\+/g, ' ');
+  try {
+    return decodeURIComponent(plusAsSpace);
+  } catch {
+    return plusAsSpace;
+  }
+}
+
+/** Nick from an AniTube URL: /user/NAME/ or /mylists/NAME/<list>/ (absolute or relative). */
+export function usernameFromUrl(href: string): string | null {
+  const m = href.match(/\/(?:user|mylists)\/([^/?#"']+)/i);
+  if (!m) return null;
+  const name = safeDecode(m[1]).trim();
+  // DLE uses numeric placeholders / reserved words in some menus.
+  if (!name || /^\d+$/.test(name) || /^(page|all)$/i.test(name)) return null;
+  return name;
+}
+
+/**
+ * Accept whatever the user pastes: "My_Nick", " @My.Nick ", "Мій нік",
+ * "https://anitube.in.ua/user/My_Nick/", "anitube.in.ua/mylists/My%20Nick/watch/".
+ * Any characters (underscores, dots, dashes, spaces, Cyrillic) are kept as-is.
+ */
+export function normalizeUsername(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  if (/\/(user|mylists)\//i.test(trimmed)) {
+    const fromUrl = usernameFromUrl(trimmed);
+    if (fromUrl) return fromUrl;
+  }
+  return trimmed.replace(/^@+/, '').replace(/\s+/g, ' ').trim();
+}
+
 export function listPageUrl(username: string, path: string, page: number): string {
-  const user = encodeURIComponent(username.trim());
+  const user = encodeURIComponent(normalizeUsername(username));
   if (path === 'favorites') {
     return page <= 1
       ? `${SITE_ORIGIN}/favorites/`
@@ -48,7 +83,7 @@ export function hasNextListPage(html: string, currentPage: number): boolean {
 }
 
 /** MyLists cookie/JS payload: "123/3|456/2" */
-export function parseMyListsPayload(raw: string): Array<{ newsId: string; status: TitleStatus }> {
+export function parseMyListsPayload(raw: string): { newsId: string; status: TitleStatus }[] {
   const mapStatus = (code: string): TitleStatus | null => {
     switch (code) {
       case '2':
@@ -66,7 +101,7 @@ export function parseMyListsPayload(raw: string): Array<{ newsId: string; status
     }
   };
 
-  const out: Array<{ newsId: string; status: TitleStatus }> = [];
+  const out: { newsId: string; status: TitleStatus }[] = [];
   for (const item of raw.split('|')) {
     if (!item.trim()) continue;
     const [id, code] = item.split('/');
@@ -77,13 +112,14 @@ export function parseMyListsPayload(raw: string): Array<{ newsId: string; status
 }
 
 export function extractUsernameFromHtml(html: string): string | null {
-  const profile = html.match(/href="https?:\/\/anitube\.in\.ua\/user\/([^"/]+)\/?"/i)
-    ?? html.match(/href="\/user\/([^"/]+)\/?"/i);
-  if (profile?.[1] && profile[1] !== '1') return decodeURIComponent(profile[1]);
+  const alt = html.match(/class="log_links"[\s\S]{0,400}?<a[^>]+href="([^"]*\/user\/[^"]+)"/i);
+  const fromLoginBlock = alt ? usernameFromUrl(alt[1]) : null;
+  if (fromLoginBlock) return fromLoginBlock;
 
-  const alt = html.match(/class="log_links"[\s\S]{0,400}<a[^>]+href="[^"]*\/user\/([^"/]+)/i);
-  if (alt?.[1]) return decodeURIComponent(alt[1]);
-
+  for (const m of html.matchAll(/href="([^"]*\/user\/[^"]+)"/gi)) {
+    const name = usernameFromUrl(m[1]);
+    if (name) return name;
+  }
   return null;
 }
 

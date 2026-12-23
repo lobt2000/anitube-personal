@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { createThrottledFetcher, parseRetryAfterMs } from '../src/net/throttledFetch';
+
+type Step = { status: number; headers?: Record<string, string> } | 'network-error' | 'hang';
+
+function mockFetch(steps: Step[]) {
+  let calls = 0;
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    const step = steps[Math.min(calls++, steps.length - 1)];
+    if (step === 'network-error') throw new TypeError('Network request failed');
+    if (step === 'hang') {
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    }
+    return new Response('ok', { status: step.status, headers: step.headers });
+  }) as typeof fetch;
+  return () => calls;
+}
+
+assert.equal(parseRetryAfterMs('2', 0), 2000);
+assert.equal(parseRetryAfterMs('999', 0), 30_000, 'Retry-After is capped');
+assert.equal(parseRetryAfterMs(null, 2), 4000, 'exponential fallback');
+
+// 429 with Retry-After: 0 is retried, then succeeds
+{
+  const calls = mockFetch([{ status: 429, headers: { 'Retry-After': '0' } }, { status: 200 }]);
+  const f = createThrottledFetcher({ minGapMs: 0 });
+  const res = await f('https://x.test/a');
+  assert.equal(res.status, 200);
+  assert.equal(calls(), 2);
+}
+
+// Non-retryable status throws immediately with the HTTP code (UI parses "HTTP 404")
+{
+  const calls = mockFetch([{ status: 404 }]);
+  const f = createThrottledFetcher({ minGapMs: 0 });
+  await assert.rejects(f('https://x.test/b'), /^Error: HTTP 404 for/);
+  assert.equal(calls(), 1);
+}
+
+// Network errors retry exactly once, then surface
+{
+  const calls = mockFetch(['network-error']);
+  const f = createThrottledFetcher({ minGapMs: 0 });
+  await assert.rejects(f('https://x.test/c'), /Network request failed/);
+  assert.equal(calls(), 2);
+}
+
+// A hung request is aborted by the timeout instead of blocking forever
+{
+  mockFetch(['hang']);
+  const f = createThrottledFetcher({ minGapMs: 0, timeoutMs: 50 });
+  const started = Date.now();
+  await assert.rejects(f('https://x.test/d'), /timeout after 50ms/);
+  assert.ok(Date.now() - started < 2000);
+}
+
+// Requests are spaced by minGapMs even when fired concurrently
+{
+  const starts: number[] = [];
+  globalThis.fetch = (async () => {
+    starts.push(Date.now());
+    return new Response('ok');
+  }) as typeof fetch;
+  const f = createThrottledFetcher({ minGapMs: 60 });
+  await Promise.all([f('https://x.test/1'), f('https://x.test/2'), f('https://x.test/3')]);
+  assert.ok(starts[1] - starts[0] >= 55 && starts[2] - starts[1] >= 55, `gaps: ${starts}`);
+}
+
+console.log('ok: throttled fetch');

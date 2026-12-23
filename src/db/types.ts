@@ -26,6 +26,9 @@ export interface TitleRow {
   is_favorite: number;
   has_unread: number;
   created_at: string;
+  watched_episode: number;
+  notify_muted: number;
+  last_opened_at: string | null;
 }
 
 export interface HistoryRow {
@@ -52,7 +55,7 @@ export interface ParsedAnime {
   genres: string[];
   episodesCurrent: number;
   episodesTotal: number | null;
-  similar: Array<{ url: string; name: string; posterUrl: string | null }>;
+  similar: { url: string; name: string; posterUrl: string | null }[];
 }
 
 export interface SearchResult {
