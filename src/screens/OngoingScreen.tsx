@@ -251,6 +251,10 @@ export function OngoingScreen() {
           if (cancelled) return;
           apply(data);
           setLoading(false);
+        })
+        .catch(() => {
+          // Keep the current rows rather than leaving the skeleton up.
+          if (!cancelled) setLoading(false);
         });
       return () => {
         cancelled = true;
@@ -293,7 +297,7 @@ export function OngoingScreen() {
   const selectSort = (next: ListSort) => {
     setSortOpen(false);
     setSort(next);
-    void setSetting('list_sort', next);
+    void setSetting('list_sort', next).catch(() => undefined);
   };
 
   // WatchScreen marks the title seen; the list reloads when this tab regains focus.
@@ -309,11 +313,21 @@ export function OngoingScreen() {
     setTitles((rows) => rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   };
 
+  /** Episode being written per title, so a second quick swipe counts on top of the first. */
+  const pendingEpisodes = useRef(new Map<number, number>());
+
   // Swipes patch the row in place; re-sorting and filtering wait for the next reload.
   const incrementEpisode = async (item: TitleRow) => {
     tapLight();
-    const watched_episode = await setWatchedEpisode(item.id, item.watched_episode + 1);
-    patchRow(item.id, { watched_episode });
+    const pending = pendingEpisodes.current;
+    const next = (pending.get(item.id) ?? item.watched_episode) + 1;
+    pending.set(item.id, next);
+    try {
+      const watched_episode = await setWatchedEpisode(item.id, next);
+      patchRow(item.id, { watched_episode });
+    } finally {
+      if (pending.get(item.id) === next) pending.delete(item.id);
+    }
   };
 
   const markSeen = async (item: TitleRow) => {
