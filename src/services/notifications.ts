@@ -32,6 +32,16 @@ export async function ensureNotificationPermissions(): Promise<boolean> {
   }
 }
 
+/** Show the system prompt only if the user has never answered it. */
+export async function askNotificationsIfUndetermined(): Promise<void> {
+  try {
+    const current = await Notifications.getPermissionsAsync();
+    if (current.status === 'undetermined') await Notifications.requestPermissionsAsync();
+  } catch {
+    // Optional prompt; never block the caller.
+  }
+}
+
 export async function notifyUpdates(updates: UpdateNotice[]): Promise<void> {
   const content = buildUpdateNotificationContent(updates);
   if (!content) return;

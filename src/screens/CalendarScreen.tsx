@@ -1,7 +1,6 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   RefreshControl,
   SectionList,
@@ -11,6 +10,7 @@ import {
 } from 'react-native';
 import { groupCalendar, type CalendarItem } from '../anihub/calendar';
 import { loadAiringCalendar } from '../anihub/schedule';
+import { SkeletonList } from '../components/SkeletonCard';
 import { listTitles } from '../db/database';
 import { openWatch } from '../navigation/watch';
 import { colors, spacing } from '../theme';
@@ -66,8 +66,8 @@ export function CalendarScreen() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator color={colors.accent} />
+      <View style={styles.container}>
+        <SkeletonList />
       </View>
     );
   }
@@ -146,12 +146,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
-  },
-  center: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.bg,
   },
   toolbar: {
     flexDirection: 'row',

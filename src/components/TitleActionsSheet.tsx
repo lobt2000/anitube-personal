@@ -31,7 +31,12 @@ export function TitleActionsSheet({
   const insets = useSafeAreaInsets();
   return (
     <Modal visible={title != null} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} />
+      <Pressable
+        style={styles.backdrop}
+        onPress={onClose}
+        accessibilityRole="button"
+        accessibilityLabel="Закрити"
+      />
       {title ? (
         <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]}>
           <Text style={styles.name} numberOfLines={2}>
@@ -55,6 +60,8 @@ export function TitleActionsSheet({
                     key={status}
                     style={[styles.chip, active && styles.chipActive]}
                     onPress={() => onSetStatus(status)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
                   >
                     <Text style={[styles.chipText, active && styles.chipTextActive]}>
                       {STATUS_LABELS[status]}
@@ -64,14 +71,14 @@ export function TitleActionsSheet({
               })}
             </View>
 
-            <Pressable style={styles.row} onPress={onToggleMute}>
+            <Pressable style={styles.row} onPress={onToggleMute} accessibilityRole="button">
               <Text style={styles.rowText}>
                 {title.notify_muted ? '🔕 Сповіщення вимкнено' : '🔔 Сповіщення увімкнено'}
               </Text>
               <Text style={styles.rowHint}>{title.notify_muted ? 'Увімкнути' : 'Вимкнути'}</Text>
             </Pressable>
 
-            <Pressable style={styles.row} onPress={onDelete}>
+            <Pressable style={styles.row} onPress={onDelete} accessibilityRole="button">
               <Text style={[styles.rowText, styles.danger]}>Видалити зі списків</Text>
             </Pressable>
           </ScrollView>

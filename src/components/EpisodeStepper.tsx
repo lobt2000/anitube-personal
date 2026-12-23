@@ -1,4 +1,5 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { tapLight } from '../services/haptics';
 import { colors, spacing } from '../theme';
 
 type Props = {
@@ -18,14 +19,20 @@ export function EpisodeStepper({ watched, released, total, onChange, compact }: 
     (total ? ` / ${total}` : released ? ` / ${released}` : '') +
     (!compact && total && released && released < total ? ` · вийшло ${released}` : '');
 
+  const step = (delta: number) => {
+    tapLight();
+    onChange(watched + delta);
+  };
+
   return (
     <View style={styles.row}>
       <Pressable
         style={[styles.btn, watched <= 0 && styles.disabled]}
         disabled={watched <= 0}
-        onPress={() => onChange(watched - 1)}
+        onPress={() => step(-1)}
         hitSlop={8}
-        accessibilityLabel="Попередня серія"
+        accessibilityRole="button"
+        accessibilityLabel="Мінус одна серія"
       >
         <Text style={styles.btnText}>−</Text>
       </Pressable>
@@ -35,14 +42,19 @@ export function EpisodeStepper({ watched, released, total, onChange, compact }: 
       <Pressable
         style={[styles.btn, !canInc && styles.disabled]}
         disabled={!canInc}
-        onPress={() => onChange(watched + 1)}
+        onPress={() => step(1)}
         hitSlop={8}
-        accessibilityLabel="Наступна серія"
+        accessibilityRole="button"
+        accessibilityLabel="Плюс одна серія"
       >
         <Text style={styles.btnText}>+</Text>
       </Pressable>
       {!compact && released > 0 && watched < released ? (
-        <Pressable style={styles.latest} onPress={() => onChange(released)}>
+        <Pressable
+          style={styles.latest}
+          onPress={() => onChange(released)}
+          accessibilityRole="button"
+        >
           <Text style={styles.latestText}>До {released}</Text>
         </Pressable>
       ) : null}
@@ -57,9 +69,9 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   btn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    minWidth: 34,
+    minHeight: 34,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.bg,

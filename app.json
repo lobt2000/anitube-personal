@@ -2,7 +2,7 @@
   "expo": {
     "name": "AniTube Personal",
     "slug": "anitube-personal",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -20,6 +20,7 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
+      "versionCode": 2,
       "permissions": [
         "RECEIVE_BOOT_COMPLETED",
         "WAKE_LOCK",
@@ -42,7 +43,22 @@
       "expo-asset",
       "expo-router",
       "expo-background-task",
-      "expo-sharing"
-    ]
+      "expo-sharing",
+      "expo-font"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "4adfcfca-e5f5-4a2e-afcf-84712ddbb049"
+      }
+    },
+    "owner": "lobt2000",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/4adfcfca-e5f5-4a2e-afcf-84712ddbb049",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
   }
 }

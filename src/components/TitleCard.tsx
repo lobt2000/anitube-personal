@@ -1,5 +1,5 @@
 import { Image } from 'expo-image';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type PressableProps } from 'react-native';
 import { colors, spacing } from '../theme';
 
 type Props = {
@@ -9,7 +9,7 @@ type Props = {
   badge?: string | null;
   onPress?: () => void;
   onLongPress?: () => void;
-};
+} & Pick<PressableProps, 'accessibilityActions' | 'onAccessibilityAction'>;
 
 export function TitleCard({
   name,
@@ -18,11 +18,16 @@ export function TitleCard({
   badge,
   onPress,
   onLongPress,
+  accessibilityActions,
+  onAccessibilityAction,
 }: Props) {
   return (
     <Pressable
       onPress={onPress}
       onLongPress={onLongPress}
+      accessibilityRole="button"
+      accessibilityActions={accessibilityActions}
+      onAccessibilityAction={onAccessibilityAction}
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
     >
       {posterUrl ? (
