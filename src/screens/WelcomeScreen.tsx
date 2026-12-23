@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useListImport } from '../hooks/useListImport';
@@ -17,10 +17,13 @@ export function WelcomeScreen() {
   const [importedCount, setImportedCount] = useState<number | null>(null);
   const [nothingFound, setNothingFound] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const leftImportRef = useRef(false);
 
   const { username, setUsername, phase, statusText, startImport, startLogin, webView } =
     useListImport({
       onFinished: (n) => {
+        // User already left via «Почати з нуля»; ignore a late finish.
+        if (leftImportRef.current) return;
         if (n > 0) {
           setNothingFound(false);
           setImportedCount(n);
@@ -45,6 +48,8 @@ export function WelcomeScreen() {
   };
 
   const onStartFresh = () => {
+    // Leaving 'import' unmounts the WebView (it is only rendered on that step).
+    leftImportRef.current = true;
     setOpenAdd(true);
     setImportedCount(null);
     setStep('notify');
@@ -129,16 +134,17 @@ export function WelcomeScreen() {
         </Text>
       ) : null}
 
-      {!importing ? (
-        <View style={styles.links}>
+      <View style={styles.links}>
+        {!importing ? (
           <Pressable onPress={onLogin} accessibilityRole="link" hitSlop={8}>
             <Text style={styles.link}>Списки приватні? Увійти на AniTube</Text>
           </Pressable>
-          <Pressable onPress={onStartFresh} accessibilityRole="link" hitSlop={8}>
-            <Text style={styles.link}>Немає акаунта? Почати з нуля →</Text>
-          </Pressable>
-        </View>
-      ) : null}
+        ) : null}
+        {/* Always reachable: the only way out if an import or login never finishes. */}
+        <Pressable onPress={onStartFresh} accessibilityRole="link" hitSlop={8}>
+          <Text style={styles.link}>Немає акаунта? Почати з нуля →</Text>
+        </Pressable>
+      </View>
 
       {statusText && !nothingFound ? (
         <Text style={styles.status}>{statusText}</Text>
