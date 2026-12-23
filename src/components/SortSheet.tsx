@@ -18,7 +18,12 @@ export function SortSheet({ visible, value, onSelect, onClose }: Props) {
   const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} />
+      <Pressable
+        style={styles.backdrop}
+        onPress={onClose}
+        accessibilityRole="button"
+        accessibilityLabel="Закрити"
+      />
       <ScrollView
         style={styles.sheet}
         contentContainerStyle={[styles.content, { paddingBottom: spacing.lg + insets.bottom }]}

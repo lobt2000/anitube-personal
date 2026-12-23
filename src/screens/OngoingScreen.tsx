@@ -2,7 +2,6 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useFocusEffect, useNavigation } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   AppState,
   FlatList,
   Pressable,
@@ -13,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { EmptyState } from '../components/EmptyState';
+import { SkeletonList } from '../components/SkeletonCard';
 import { SortSheet } from '../components/SortSheet';
 import { SwipeableTitleRow } from '../components/SwipeableTitleRow';
 import { TitleActionsSheet } from '../components/TitleActionsSheet';
@@ -378,6 +378,8 @@ export function OngoingScreen() {
             <Pressable
               onPress={() => selectFilter(item.key)}
               style={[styles.chip, filter === item.key && styles.chipActive]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: filter === item.key }}
             >
               <Text style={[styles.chipText, filter === item.key && styles.chipTextActive]}>
                 {item.label}
@@ -401,9 +403,7 @@ export function OngoingScreen() {
       {checkedAgo ? <Text style={styles.checkedAgo}>{checkedAgo}</Text> : null}
 
       {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.accent} />
-        </View>
+        <SkeletonList />
       ) : (
         <FlatList
           data={visible}
@@ -505,7 +505,7 @@ const styles = StyleSheet.create({
   filters: {
     flexGrow: 0,
     flexShrink: 0,
-    height: 40,
+    minHeight: 40,
     marginBottom: spacing.sm,
   },
   filtersContent: {
@@ -568,11 +568,6 @@ const styles = StyleSheet.create({
     color: colors.danger,
     fontSize: 12,
     lineHeight: 16,
-  },
-  center: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   list: {
     paddingBottom: spacing.xl,

@@ -25,6 +25,7 @@ export function TitleCard({
     <Pressable
       onPress={onPress}
       onLongPress={onLongPress}
+      accessibilityRole="button"
       accessibilityActions={accessibilityActions}
       onAccessibilityAction={onAccessibilityAction}
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}

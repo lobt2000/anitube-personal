@@ -111,6 +111,7 @@ export function WelcomeScreen() {
         value={username}
         onChangeText={setUsername}
         placeholder="нік або посилання на профіль"
+        accessibilityLabel="Нік AniTube"
         placeholderTextColor={colors.textMuted}
         autoCapitalize="none"
         autoCorrect={false}

@@ -31,7 +31,8 @@ export function EpisodeStepper({ watched, released, total, onChange, compact }: 
         disabled={watched <= 0}
         onPress={() => step(-1)}
         hitSlop={8}
-        accessibilityLabel="Попередня серія"
+        accessibilityRole="button"
+        accessibilityLabel="Мінус одна серія"
       >
         <Text style={styles.btnText}>−</Text>
       </Pressable>
@@ -43,12 +44,17 @@ export function EpisodeStepper({ watched, released, total, onChange, compact }: 
         disabled={!canInc}
         onPress={() => step(1)}
         hitSlop={8}
-        accessibilityLabel="Наступна серія"
+        accessibilityRole="button"
+        accessibilityLabel="Плюс одна серія"
       >
         <Text style={styles.btnText}>+</Text>
       </Pressable>
       {!compact && released > 0 && watched < released ? (
-        <Pressable style={styles.latest} onPress={() => onChange(released)}>
+        <Pressable
+          style={styles.latest}
+          onPress={() => onChange(released)}
+          accessibilityRole="button"
+        >
           <Text style={styles.latestText}>До {released}</Text>
         </Pressable>
       ) : null}
@@ -63,9 +69,9 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   btn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    minWidth: 34,
+    minHeight: 34,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.bg,

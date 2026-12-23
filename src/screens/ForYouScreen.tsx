@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   FlatList,
   Pressable,
@@ -10,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { runAniHubMapBatch } from '../anihub/map';
+import { SkeletonList } from '../components/SkeletonCard';
 import { TitleCard } from '../components/TitleCard';
 import { hideRecommendation } from '../db/database';
 import { openWatch } from '../navigation/watch';
@@ -289,9 +289,9 @@ export function ForYouScreen() {
 
   if (loading && items.length === 0) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator color={colors.accent} />
+      <View style={styles.container}>
         {info ? <Text style={styles.info}>{info}</Text> : null}
+        <SkeletonList />
       </View>
     );
   }
@@ -437,13 +437,6 @@ export function ForYouScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.bg,
-    padding: spacing.lg,
-  },
-  center: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
     backgroundColor: colors.bg,
     padding: spacing.lg,
   },
