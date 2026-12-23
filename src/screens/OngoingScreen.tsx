@@ -3,7 +3,7 @@ import { router, useFocusEffect, useNavigation } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
+  AppState,
   FlatList,
   Pressable,
   RefreshControl,
@@ -17,6 +17,7 @@ import { SortSheet } from '../components/SortSheet';
 import { SwipeableTitleRow } from '../components/SwipeableTitleRow';
 import { TitleActionsSheet } from '../components/TitleActionsSheet';
 import { TitleCard } from '../components/TitleCard';
+import { UndoToast } from '../components/UndoToast';
 import { STATUS_LABELS } from '../anitube/lists';
 import {
   countTitles,
@@ -34,6 +35,7 @@ import {
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
 import { DEFAULT_LIST_SORT, parseListSort, type ListSort } from '../lib/listSort';
+import { createPendingDeletes } from '../lib/pendingDeletes';
 import { formatCheckedAgo } from '../lib/relativeTime';
 import { openWatch } from '../navigation/watch';
 import { selection, tapLight } from '../services/haptics';
@@ -99,6 +101,9 @@ function subtitleFor(item: TitleRow): string {
     (item.notify_muted ? ' · 🔕' : '')
   );
 }
+
+/** How long a delete can be undone; the toast is visible for the same time. */
+const UNDO_DELAY_MS = 5000;
 
 /** Heal legacy placeholder names once per app session, not on every list load. */
 let healOnce: Promise<unknown> | null = null;
@@ -172,14 +177,66 @@ export function OngoingScreen() {
 
   const load = useCallback(async () => {
     const { filter, sort } = current.current;
-    if (sort) apply(await readScreen(filter, sort));
+    if (!sort) return;
+    const data = await readScreen(filter, sort);
+    // The filter or sort may have changed while reading; that change reloads by itself.
+    if (current.current.filter === filter && current.current.sort === sort) apply(data);
   }, [apply]);
+
+  /** Titles hidden while their delete can still be undone or is being written. */
+  const [removedIds, setRemovedIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [toast, setToast] = useState<{ id: number; name: string } | null>(null);
+
+  // The pending deletes outlive renders, so they reach `load` through a ref.
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+
+  const unhide = useCallback((id: number) => {
+    setRemovedIds((ids) => new Set([...ids].filter((other) => other !== id)));
+  }, []);
+
+  const [pendingDeletes] = useState(() =>
+    createPendingDeletes(async (id) => {
+      // Too late to undo from here on.
+      setToast((shown) => (shown?.id === id ? null : shown));
+      try {
+        await deleteTitle(id);
+        setTitles((rows) => rows.filter((row) => row.id !== id));
+      } finally {
+        // Reload before unhiding, so the deleted row can't flash back.
+        await loadRef.current().catch(() => undefined);
+        unhide(id);
+      }
+    }, UNDO_DELAY_MS),
+  );
+
+  // Commit whatever is pending when the user leaves the screen or the app.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        void pendingDeletes.flushAll();
+      },
+      [pendingDeletes],
+    ),
+  );
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') void pendingDeletes.flushAll();
+    });
+    return () => {
+      subscription.remove();
+      void pendingDeletes.flushAll();
+    };
+  }, [pendingDeletes]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return titles;
-    return titles.filter((item) => item.name.toLowerCase().includes(q));
-  }, [query, titles]);
+    return titles.filter(
+      (item) => !removedIds.has(item.id) && (!q || item.name.toLowerCase().includes(q)),
+    );
+  }, [query, titles, removedIds]);
 
   // Reload on focus (e.g. back from the player: NEW badge + progress) and on filter or sort change.
   useFocusEffect(
@@ -274,23 +331,19 @@ export function OngoingScreen() {
     await load();
   };
 
-  const confirmDelete = () => {
+  const deleteWithUndo = () => {
     const current = sheetTitle;
     if (!current) return;
-    Alert.alert('Видалити?', `«${current.name}» буде прибрано з усіх списків.`, [
-      { text: 'Скасувати', style: 'cancel' },
-      {
-        text: 'Видалити',
-        style: 'destructive',
-        onPress: () => {
-          void (async () => {
-            await deleteTitle(current.id);
-            setSheetTitle(null);
-            await load();
-          })();
-        },
-      },
-    ]);
+    setSheetTitle(null);
+    pendingDeletes.schedule(current.id);
+    setRemovedIds((ids) => new Set(ids).add(current.id));
+    setToast({ id: current.id, name: current.name });
+  };
+
+  const undoDelete = () => {
+    if (!toast) return;
+    if (pendingDeletes.cancel(toast.id)) unhide(toast.id);
+    setToast(null);
   };
 
   const listHeader =
@@ -367,7 +420,7 @@ export function OngoingScreen() {
           ListEmptyComponent={
             query.trim() ? (
               <Text style={styles.empty}>Нічого не знайдено в цьому списку.</Text>
-            ) : totalCount === 0 ? (
+            ) : totalCount <= removedIds.size ? (
               <EmptyState
                 icon="albums-outline"
                 title="Ще нічого немає"
@@ -407,6 +460,8 @@ export function OngoingScreen() {
         />
       )}
 
+      <UndoToast message={toast ? `«${toast.name}» видалено` : null} onUndo={undoDelete} />
+
       <SortSheet
         visible={sortOpen}
         value={sort ?? DEFAULT_LIST_SORT}
@@ -434,7 +489,7 @@ export function OngoingScreen() {
         onSetEpisode={(episode) =>
           void updateSheet(async (t) => ({ watched_episode: await setWatchedEpisode(t.id, episode) }))
         }
-        onDelete={confirmDelete}
+        onDelete={deleteWithUndo}
       />
     </View>
   );
