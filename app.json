@@ -42,7 +42,22 @@
       "expo-asset",
       "expo-router",
       "expo-background-task",
-      "expo-sharing"
-    ]
+      "expo-sharing",
+      "expo-font"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "4adfcfca-e5f5-4a2e-afcf-84712ddbb049"
+      }
+    },
+    "owner": "lobt2000",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/4adfcfca-e5f5-4a2e-afcf-84712ddbb049",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
   }
 }
