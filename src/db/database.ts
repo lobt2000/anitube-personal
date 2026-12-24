@@ -1,7 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import { isPlaceholderTitle } from '../anitube/parser';
 import { parseJsonArray } from '../lib/json';
-import { orderByFor, type ListSort } from '../lib/listSort';
+import { orderByFor, sortByName, type ListSort } from '../lib/listSort';
 import { SITE_SYNC_DDL } from './siteSyncQueue';
 import type {
   HistoryEvent,
@@ -316,18 +316,20 @@ export async function listTitles(
   let where = '';
   let params: string[] = [];
   // 'new_first' is the default sort: then each list keeps its own built-in order.
-  let order = orderByFor('new_first');
+  const custom = sort && sort !== 'new_first' ? sort : null;
   if (status === 'favorites') {
     where = 'WHERE is_favorite = 1';
-    order = 'name ASC';
   } else if (status && status !== 'all') {
     where = 'WHERE status = ?';
     params = [status];
-    if (status === 'watching') order = 'has_unread DESC, name ASC';
-    else if (status === 'completed') order = 'name ASC';
   }
-  if (sort && sort !== 'new_first') order = orderByFor(sort);
-  return db.getAllAsync<TitleRow>(`SELECT * FROM titles ${where} ORDER BY ${order}`, params);
+  const rows = await db.getAllAsync<TitleRow>(
+    `SELECT * FROM titles ${where} ORDER BY ${orderByFor(custom ?? 'new_first')}`,
+    params,
+  );
+  if (custom) return custom === 'name' ? sortByName(rows) : rows;
+  if (status === 'watching') return sortByName(rows, { unreadFirst: true });
+  return status === 'favorites' || status === 'completed' ? sortByName(rows) : rows;
 }
 
 export async function countTitles(): Promise<number> {
@@ -723,11 +725,12 @@ export async function listContinueWatching(sort?: ListSort): Promise<TitleRow[]>
     sort && sort !== 'new_first'
       ? orderByFor(sort)
       : 'last_opened_at IS NULL, last_opened_at DESC, has_unread DESC, last_checked_at DESC';
-  return db.getAllAsync<TitleRow>(
+  const rows = await db.getAllAsync<TitleRow>(
     `SELECT * FROM titles
      WHERE status = 'watching'
        AND episodes_current > watched_episode
        AND (watched_episode > 0 OR last_opened_at IS NOT NULL OR has_unread = 1)
      ORDER BY ${order}`,
   );
+  return sort === 'name' ? sortByName(rows) : rows;
 }

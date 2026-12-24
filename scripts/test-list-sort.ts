@@ -4,6 +4,7 @@ import {
   LIST_SORT_LABELS,
   orderByFor,
   parseListSort,
+  sortByName,
 } from '../src/lib/listSort';
 
 assert.equal(orderByFor('new_first'), 'has_unread DESC, datetime(last_checked_at) DESC, name ASC');
@@ -24,3 +25,17 @@ assert.equal(LIST_SORT_LABELS.new_first, 'Нові серії спершу');
 assert.equal(LIST_SORT_LABELS.recent_episode, 'Нещодавно оновлені');
 assert.equal(LIST_SORT_LABELS.name, 'За назвою');
 assert.equal(LIST_SORT_LABELS.added, 'Нещодавно додані');
+
+// Ukrainian alphabet: SQLite's own order puts І, Ї and Є before А
+{
+  const row = (name: string, has_unread = 0) => ({ name, has_unread });
+  const rows = [row('Їжак'), row('Ішура'), row('Єва', 1), row('Доктор'), row('Божевільна'), row('Ярик', 1)];
+  assert.deepEqual(
+    sortByName(rows).map((r) => r.name),
+    ['Божевільна', 'Доктор', 'Єва', 'Ішура', 'Їжак', 'Ярик'],
+  );
+  assert.deepEqual(
+    sortByName(rows, { unreadFirst: true }).map((r) => r.name),
+    ['Єва', 'Ярик', 'Божевільна', 'Доктор', 'Ішура', 'Їжак'],
+  );
+}
