@@ -78,6 +78,7 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
     window,
     MutationObserver: FakeObserver,
     location: { pathname: '/6085-monolog-travnic-3-sezon.html' },
+    performance: { getEntriesByType: () => [{ responseStatus: 200 }] },
     // Queued like a real timer; flushTimers() runs them.
     setTimeout: (fn: () => void) => timers.push(fn),
     clearTimeout: () => {
@@ -166,5 +167,34 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
   flushTimers();
   assert.ok(scrolledTo.length <= 1, 'no scrolling back after the touch');
 }
+
+// The page's own HTTP error is reported (a refused link prefetch never gets here: it loads no page)
+{
+  const { runInNewContext } = await import('node:vm');
+  const run = (status: number | undefined, extra: Record<string, unknown> = {}) => {
+    const posted: string[] = [];
+    const window = {
+      ReactNativeWebView: { postMessage: (m: string) => posted.push(m) },
+      addEventListener: () => {},
+      ...extra,
+    };
+    runInNewContext(PLAYER_BRIDGE_JS, {
+      window,
+      location: { pathname: '/' },
+      performance: { getEntriesByType: () => [{ responseStatus: status }] },
+      document: { body: null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {} },
+    });
+    return posted.map((m) => JSON.parse(m));
+  };
+  assert.deepEqual(run(503), [{ type: 'httpError', status: 503 }]);
+  assert.deepEqual(run(200), []);
+  assert.deepEqual(run(undefined), [], 'older WebView without responseStatus');
+  assert.deepEqual(run(403, { _cf_chl_opt: {} }), [], 'a Cloudflare check stays visible to be solved');
+}
+assert.deepEqual(parsePlayerMessage('{"type":"httpError","status":503}'), {
+  type: 'httpError',
+  status: 503,
+});
+assert.equal(parsePlayerMessage('{"type":"httpError","status":"503"}'), null);
 
 console.log('ok: player bridge');

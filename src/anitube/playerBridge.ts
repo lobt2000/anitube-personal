@@ -13,6 +13,10 @@
  * the page's fullscreen element), so the app can turn the screen to landscape.
  * Leaving fullscreen puts the page back where it was (it jumps to the top
  * otherwise), unless the user touches the screen meanwhile.
+ *
+ * And it reports the page's own HTTP error. The WebView's onHttpError can't be used:
+ * it also fires for link prefetches, which Cloudflare refuses with a 503 while the
+ * open page is fine. A Cloudflare check is left alone, so the user can pass it.
  */
 export const PLAYER_BRIDGE_JS = String.raw`
 (function () {
@@ -21,6 +25,11 @@ export const PLAYER_BRIDGE_JS = String.raw`
   function post(message) {
     try { window.ReactNativeWebView.postMessage(JSON.stringify(message)); } catch (e) {}
   }
+  var nav = performance.getEntriesByType('navigation')[0];
+  if (nav && nav.responseStatus >= 400 && !window._cf_chl_opt) {
+    post({ type: 'httpError', status: nav.responseStatus });
+  }
+
   var newsId = (location.pathname.match(/\/(\d+)-[^\/]+\.html/) || [])[1] || null;
 
   // "5 серія" is the text of the list item itself, as the site reads it.
@@ -113,11 +122,14 @@ true;
 `;
 
 export type WatchedMessage = { type: 'watched'; newsId: string; episode: number };
-export type PlayerMessage = WatchedMessage | { type: 'fullscreen'; on: boolean };
+export type PlayerMessage =
+  | WatchedMessage
+  | { type: 'fullscreen'; on: boolean }
+  | { type: 'httpError'; status: number };
 
 /** A message from PLAYER_BRIDGE_JS, or null for anything else. */
 export function parsePlayerMessage(raw: string): PlayerMessage | null {
-  let data: { type?: unknown; newsId?: unknown; episode?: unknown; on?: unknown };
+  let data: { type?: unknown; newsId?: unknown; episode?: unknown; on?: unknown; status?: unknown };
   try {
     data = JSON.parse(raw);
   } catch {
@@ -133,6 +145,9 @@ export function parsePlayerMessage(raw: string): PlayerMessage | null {
   }
   if (data.type === 'fullscreen' && typeof data.on === 'boolean') {
     return { type: 'fullscreen', on: data.on };
+  }
+  if (data.type === 'httpError' && typeof data.status === 'number') {
+    return { type: 'httpError', status: data.status };
   }
   return null;
 }

@@ -209,7 +209,6 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
             event.preventDefault();
             setLoadError(describeNetworkError(event.nativeEvent.description));
           }}
-          onHttpError={(event) => setLoadError(describeHttpError(event.nativeEvent.statusCode))}
           injectedJavaScript={PLAYER_BRIDGE_JS}
           onMessage={(event) => {
             const message = parsePlayerMessage(event.nativeEvent.data);
@@ -218,6 +217,8 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
               setFullscreenOrientation(message.on);
             } else if (message?.type === 'watched' && titleId != null) {
               setSiteMark(message);
+            } else if (message?.type === 'httpError') {
+              setLoadError(describeHttpError(message.status));
             }
           }}
           onNavigationStateChange={(nav: WebViewNavigation) => {
