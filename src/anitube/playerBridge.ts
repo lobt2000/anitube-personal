@@ -2,13 +2,17 @@
  * Page script for the in-app player. The video itself plays in a cross-origin
  * iframe, but AniTube's own episode list lives in the page: its player marks an
  * episode «watched» (`.playlists-view.watched`) after 85% of it, and restores the
- * marks of episodes watched before. The script reports the highest marked
- * episode, with the page's news id so a different title opened inside the
- * player is never confused with the tracked one.
+ * marks of episodes watched before in this WebView. Progress saved on the account
+ * (any device) shows as a bar on the last episode played
+ * (`.ep-progress-bar[data-pct]`), which counts from the same 85%. The script
+ * reports the highest watched episode, with the page's news id so a different
+ * title opened inside the player is never confused with the tracked one.
  *
  * It also reports fullscreen in and out: when the iframe's video goes
  * fullscreen, the page gets `fullscreenchange` too (its iframe element becomes
  * the page's fullscreen element), so the app can turn the screen to landscape.
+ * Leaving fullscreen puts the page back where it was (it jumps to the top
+ * otherwise), unless the user touches the screen meanwhile.
  */
 export const PLAYER_BRIDGE_JS = String.raw`
 (function () {
@@ -29,15 +33,22 @@ export const PLAYER_BRIDGE_JS = String.raw`
     return m ? parseInt(m[1], 10) : 0;
   }
 
+  // The site's own threshold for «watched» (PL_WATCHED_PART = 0.85).
+  var WATCHED_PCT = 85;
   var lastWatched = 0;
   function reportWatched() {
     if (!newsId) return;
     var max = 0;
-    var marks = document.querySelectorAll('.playlists-videos li[data-file] .playlists-view.watched');
-    for (var i = 0; i < marks.length; i++) {
-      var li = marks[i].closest('li');
+    function count(el) {
+      var li = el.closest('li');
       var n = li ? episodeOf(li) : 0;
       if (n > max) max = n;
+    }
+    var marks = document.querySelectorAll('.playlists-videos li[data-file] .playlists-view.watched');
+    for (var i = 0; i < marks.length; i++) count(marks[i]);
+    var bars = document.querySelectorAll('.playlists-videos li[data-file] .ep-progress-bar[data-pct]');
+    for (var j = 0; j < bars.length; j++) {
+      if (parseFloat(bars[j].getAttribute('data-pct')) >= WATCHED_PCT) count(bars[j]);
     }
     if (max > lastWatched) {
       lastWatched = max;
@@ -51,15 +62,48 @@ export const PLAYER_BRIDGE_JS = String.raw`
     new MutationObserver(function () {
       if (timer) return;
       timer = setTimeout(function () { timer = null; reportWatched(); }, 400);
-    }).observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+    }).observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'data-pct'] });
   }
   reportWatched();
 
+  function inFullscreen() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+  // Where the user left the page; the page moving under a fullscreen video, or
+  // while it is put back, is not the user.
+  var pageY = window.scrollY || 0;
+  var restoring = [];
+  window.addEventListener('scroll', function () {
+    if (!inFullscreen() && !restoring.length) pageY = window.scrollY;
+  }, { passive: true });
+  function stopRestoring() {
+    for (var i = 0; i < restoring.length; i++) clearTimeout(restoring[i]);
+    restoring = [];
+  }
+  window.addEventListener('touchstart', stopRestoring, { passive: true });
+  // Again after the app has turned the screen back to portrait.
+  function restoreScroll(y) {
+    stopRestoring();
+    [0, 300, 1000].forEach(function (delay, i, all) {
+      restoring.push(setTimeout(function () {
+        window.scrollTo(0, y);
+        if (i === all.length - 1) restoring = [];
+      }, delay));
+    });
+  }
+
   var lastFullscreen = false;
+  var fullscreenFromY = 0;
   function reportFullscreen() {
-    var on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    var on = inFullscreen();
     if (on === lastFullscreen) return;
     lastFullscreen = on;
+    if (on) {
+      stopRestoring();
+      fullscreenFromY = pageY;
+    } else {
+      restoreScroll(fullscreenFromY);
+    }
     post({ type: 'fullscreen', on: on });
   }
   document.addEventListener('fullscreenchange', reportFullscreen);
