@@ -9,6 +9,7 @@ import {
 } from '../anihub/schedule';
 import {
   applyEpisodeUpdate,
+  getSetting,
   getUsername,
   healPlaceholderTitles,
   listTitles,
@@ -20,15 +21,38 @@ import {
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
 import { errorMessage } from '../lib/errorMessage';
-import { collectListCards, planUpdateChecks, type ListCard } from './listCheck';
+import { collectListCards, planUpdateChecks, wronglyCompleted, type ListCard } from './listCheck';
 import { notifyUpdates, scheduleAiringReminders } from './notifications';
-import { queueTitleForSite, syncToSite } from './siteSync';
+import { getSiteSyncState, queueTitleForSite, syncToSite } from './siteSync';
 
 /** Lists whose titles we poll for new episodes. */
 const ACTIVE_STATUSES = new Set<TitleStatus>(['watching', 'planned', 'on_hold']);
 
 /** The same lists on AniTube (/mylists/<nick>/<path>/). */
 const ACTIVE_LIST_PATHS = LIST_DEFS.filter((d) => ACTIVE_STATUSES.has(d.status)).map((d) => d.path);
+
+const WATCHING_PATH = LIST_DEFS.find((d) => d.status === 'watching')!.path;
+
+/** Set once the titles that 1.2.0's checks wrongly filed under «Переглянуто» are back. */
+const RESTORE_DONE_KEY = 'restored_wrongly_completed_v1';
+
+/**
+ * One-time repair: put titles an update check moved to «Переглянуто» back in
+ * «Переглядаю» (AniTube never saw the move, so nothing is sent). Runs once the
+ * AniTube «Переглядаю» list was read and no list change is still on its way there
+ * (the list pages would not show it yet); returns the titles it moved back.
+ */
+async function restoreWronglyCompleted(
+  all: TitleRow[],
+  cards: Map<string, ListCard>,
+): Promise<TitleRow[]> {
+  if (![...cards.values()].some((card) => card.path === WATCHING_PATH)) return [];
+  if ((await getSiteSyncState()).pending > 0) return [];
+  const restored = wronglyCompleted(all, cards, WATCHING_PATH);
+  for (const row of restored) await setTitleStatus(row.id, 'watching');
+  await setSetting(RESTORE_DONE_KEY, new Date().toISOString());
+  return restored.map((row) => ({ ...row, status: 'watching' }));
+}
 
 /** Titles per scan that get their own page even though a list page covered them. */
 const FULL_REFRESH_PER_SCAN = 6;
@@ -113,13 +137,27 @@ export async function checkAllTitlesForUpdates(options?: {
 
   inFlight = (async () => {
     try {
-      // Running, count not known yet (the AniHub schedule is read first).
+      // Running, count not known yet (list pages and the AniHub schedule come first).
       emitProgress({ done: 0, total: 0 });
       // List changes still waiting for AniTube go out alongside the scan.
       void syncToSite().catch(() => undefined);
       const all = await listTitles('all');
       // Notify mainly for active lists (watching / planned / on hold)
       let titles = all.filter((t) => ACTIVE_STATUSES.has(t.status));
+      const restorePending = !(await getSetting(RESTORE_DONE_KEY));
+
+      // List pages first: a few requests cover a whole list; the rest get their own page.
+      const cards =
+        titles.length || restorePending
+          ? await collectActiveListCards()
+          : new Map<string, ListCard>();
+      if (restorePending) {
+        try {
+          titles = [...titles, ...(await restoreWronglyCompleted(all, cards))];
+        } catch {
+          // Retried on the next scan; must not block the update check.
+        }
+      }
 
       // AniHub airing schedule: check mapped titles that air soon first (optional).
       let trackedAiring: TrackedAiring[] = [];
@@ -147,8 +185,6 @@ export async function checkAllTitlesForUpdates(options?: {
         }
       };
 
-      // List pages first: a few requests cover a whole list; the rest get their own page.
-      const cards = titles.length ? await collectActiveListCards() : new Map<string, ListCard>();
       const plan = planUpdateChecks(titles, cards, FULL_REFRESH_PER_SCAN);
       report();
 
