@@ -16,6 +16,13 @@ import { addHistory, getTitleById, markTitleSeen, setWatchedEpisode } from '../d
 import type { TitleRow } from '../db/types';
 import { USER_AGENT } from '../anitube/constants';
 import { holdSiteRequests } from '../anitube/fetch';
+import { newsIdFromUrl } from '../anitube/parser';
+import {
+  PLAYER_BRIDGE_JS,
+  parsePlayerMessage,
+  progressFromSite,
+  type PlayerMessage,
+} from '../anitube/playerBridge';
 import {
   describeHttpError,
   describeNetworkError,
@@ -63,6 +70,23 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   const [title, setTitle] = useState<TitleRow | null>(null);
   const webRef = useRef<InstanceType<typeof WebView> | null>(null);
   const canGoBackRef = useRef(false);
+  /** Latest «watched» mark from the site's player (see PLAYER_BRIDGE_JS). */
+  const [siteMark, setSiteMark] = useState<PlayerMessage | null>(null);
+  const appliedMark = useRef<PlayerMessage | null>(null);
+
+  // The site's player marks an episode watched after 85% of it: move progress
+  // forward to match. Waits for the title to load; each mark is applied once
+  // (progress is capped at released episodes, so it may stay below the mark).
+  useEffect(() => {
+    if (!title || !siteMark || appliedMark.current === siteMark) return;
+    appliedMark.current = siteMark;
+    const newsId = title.news_id || newsIdFromUrl(title.anitube_url);
+    const next = progressFromSite(siteMark, newsId, title.watched_episode);
+    if (next == null) return;
+    void setWatchedEpisode(title.id, next).then((saved) =>
+      setTitle((current) => (current ? { ...current, watched_episode: saved } : current)),
+    );
+  }, [title, siteMark]);
 
   // The video plays inside a cross-origin iframe, so the app can't see play/pause:
   // keep the screen on for as long as the player is open.
@@ -144,6 +168,12 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
             setLoadError(describeNetworkError(event.nativeEvent.description));
           }}
           onHttpError={(event) => setLoadError(describeHttpError(event.nativeEvent.statusCode))}
+          injectedJavaScript={PLAYER_BRIDGE_JS}
+          onMessage={(event) => {
+            if (titleId == null) return;
+            const message = parsePlayerMessage(event.nativeEvent.data);
+            if (message) setSiteMark(message);
+          }}
           onNavigationStateChange={(nav: WebViewNavigation) => {
             canGoBackRef.current = nav.canGoBack;
           }}
