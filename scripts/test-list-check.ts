@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import type { SearchResult, TitleRow } from '../src/db/types';
-import { collectListCards, planUpdateChecks, type ListCard } from '../src/services/listCheck';
+import {
+  collectListCards,
+  planUpdateChecks,
+  wronglyCompleted,
+  type ListCard,
+} from '../src/services/listCheck';
 
 function card(id: string, current: number | null, total: number | null = null): SearchResult {
   return {
@@ -54,7 +59,7 @@ function row(id: number, newsId: string, lastFull: string | null = null): TitleR
     return pages[path][page - 1];
   }, ['watch']);
   assert.deepEqual(calls, ['watch/1', 'watch/2']);
-  assert.deepEqual(cards.get('1'), { newsId: '1', episodesCurrent: 3, episodesTotal: 12 });
+  assert.deepEqual(cards.get('1'), { newsId: '1', path: 'watch', episodesCurrent: 3, episodesTotal: 12 });
   assert.equal(cards.size, 3);
 }
 
@@ -96,10 +101,10 @@ function row(id: number, newsId: string, lastFull: string | null = null): TitleR
 
 {
   const cards = new Map<string, ListCard>([
-    ['1', { newsId: '1', episodesCurrent: 4, episodesTotal: 12 }],
-    ['2', { newsId: '2', episodesCurrent: null, episodesTotal: null }],
-    ['3', { newsId: '3', episodesCurrent: 9, episodesTotal: null }],
-    ['4', { newsId: '4', episodesCurrent: 2, episodesTotal: 2 }],
+    ['1', { newsId: '1', path: 'watch', episodesCurrent: 4, episodesTotal: 12 }],
+    ['2', { newsId: '2', path: 'watch', episodesCurrent: null, episodesTotal: null }],
+    ['3', { newsId: '3', path: 'watch', episodesCurrent: 9, episodesTotal: null }],
+    ['4', { newsId: '4', path: 'will', episodesCurrent: 2, episodesTotal: 2 }],
   ]);
   const titles = [
     row(10, '1', '2026-03-01T00:00:00.000Z'),
@@ -126,6 +131,42 @@ function row(id: number, newsId: string, lastFull: string | null = null): TitleR
   const plan = planUpdateChecks(titles, new Map(), 6);
   assert.deepEqual(plan.fromList, []);
   assert.deepEqual(plan.fullFetch.map((x) => x.id), [1, 2]);
+}
+
+// ── wronglyCompleted ─────────────────────────────────────────────
+
+// Up to 1.2.0 an update check moved a «Переглядаю» title to «Переглянуто» once every
+// episode was out, without telling AniTube. Those are the titles still on the
+// AniTube «Переглядаю» list with every episode out.
+{
+  const done = (id: number, newsId: string, current: number, total: number | null): TitleRow => ({
+    ...row(id, newsId),
+    status: 'completed',
+    episodes_current: current,
+    episodes_total: total,
+  });
+  const cards = new Map<string, ListCard>([
+    ['1', { newsId: '1', path: 'watch', episodesCurrent: 12, episodesTotal: 12 }],
+    ['2', { newsId: '2', path: 'watch', episodesCurrent: 5, episodesTotal: 12 }],
+    ['3', { newsId: '3', path: 'will', episodesCurrent: 12, episodesTotal: 12 }],
+    ['4', { newsId: '4', path: 'watch', episodesCurrent: 24, episodesTotal: 24 }],
+    ['5', { newsId: '5', path: 'watch', episodesCurrent: 8, episodesTotal: null }],
+    ['7', { newsId: '7', path: 'watch', episodesCurrent: 13, episodesTotal: 12 }],
+  ]);
+  const titles = [
+    done(10, '1', 12, 12), // the bug: every episode out, still «Переглядаю» on AniTube
+    done(20, '2', 5, 12), // not every episode out: the rule never moved it
+    done(30, '3', 12, 12), // AniTube has it in «Заплановано», not «Переглядаю»
+    { ...row(40, '4'), episodes_current: 24, episodes_total: 24 }, // already «Переглядаю»
+    done(50, '5', 8, null), // total unknown: the rule never moved it
+    done(60, '6', 12, 12), // on no AniTube list read here
+    done(70, '7', 13, 12), // more out than announced still counts
+  ];
+  assert.deepEqual(
+    wronglyCompleted(titles, cards, 'watch').map((t) => t.id),
+    [10, 70],
+  );
+  assert.deepEqual(wronglyCompleted(titles, new Map(), 'watch'), []);
 }
 
 console.log('ok: list check');

@@ -190,19 +190,12 @@ export async function selectIn<T>(
 }
 
 /**
- * Keep the list the user chose; only an unfinished «watching» title moves to
- * «completed» once every episode is out. (getDb() and parseBackup() rewrite the
- * legacy 'ongoing' / 'finished' values, so they never reach this.)
+ * The list a title added without a pick starts in: a series with every episode out
+ * lands in «Переглянуто». Only for new titles: an update check never moves a title
+ * the user already filed (every episode out does not mean they watched it).
  */
-function preserveStatusOnUpdate(
-  current: number,
-  total: number | null,
-  previous?: TitleStatus,
-): TitleStatus {
-  const prev = previous ?? 'watching';
-  if (prev !== 'watching') return prev;
-  if (total != null && total > 0 && current >= total) return 'completed';
-  return 'watching';
+function guessStatus(current: number, total: number | null): TitleStatus {
+  return total != null && total > 0 && current >= total ? 'completed' : 'watching';
 }
 
 function getTitleByUrl(db: DbExecutor, url: string): Promise<TitleRow | null> {
@@ -255,18 +248,13 @@ export async function upsertTitleFromParsed(parsed: ParsedAnime): Promise<TitleR
   const now = new Date().toISOString();
   const existing = await getTitleByUrl(db, parsed.url);
 
-  const status = preserveStatusOnUpdate(
-    parsed.episodesCurrent,
-    parsed.episodesTotal,
-    existing?.status,
-  );
   const genresJson = JSON.stringify(parsed.genres);
 
   if (existing) {
     await db.runAsync(
       `UPDATE titles SET
         news_id = ?, name = ?, poster_url = ?, genres_json = ?,
-        episodes_current = ?, episodes_total = ?, last_checked_at = ?, status = ?
+        episodes_current = ?, episodes_total = ?, last_checked_at = ?
        WHERE id = ?`,
       [
         parsed.newsId,
@@ -276,7 +264,6 @@ export async function upsertTitleFromParsed(parsed: ParsedAnime): Promise<TitleR
         parsed.episodesCurrent,
         parsed.episodesTotal,
         now,
-        status,
         existing.id,
       ],
     );
@@ -292,7 +279,7 @@ export async function upsertTitleFromParsed(parsed: ParsedAnime): Promise<TitleR
     genresJson,
     episodesCurrent: parsed.episodesCurrent,
     episodesTotal: parsed.episodesTotal,
-    status,
+    status: guessStatus(parsed.episodesCurrent, parsed.episodesTotal),
     favorite: false,
   });
   await replaceSimilar(title.id, parsed.similar);
@@ -530,7 +517,6 @@ export async function applyEpisodeUpdate(
       : episodesCurrent;
   const nextTotal = update.episodesTotal ?? existing.episodes_total;
   const increased = nextCurrent > existing.episodes_current;
-  const status = preserveStatusOnUpdate(nextCurrent, nextTotal, existing.status);
   const now = new Date().toISOString();
   const nextName =
     update.name === undefined || isPlaceholderTitle(update.name) ? existing.name : update.name;
@@ -543,7 +529,7 @@ export async function applyEpisodeUpdate(
     `UPDATE titles SET
       news_id = ?, name = ?, poster_url = ?, genres_json = ?,
       episodes_current = ?, episodes_total = ?, last_checked_at = ?,
-      status = ?, has_unread = ?, last_notified_episodes = ?,
+      has_unread = ?, last_notified_episodes = ?,
       last_episode_at = COALESCE(?, last_episode_at)
      WHERE id = ?`,
     [
@@ -554,7 +540,6 @@ export async function applyEpisodeUpdate(
       nextCurrent,
       nextTotal,
       now,
-      status,
       unread,
       lastNotified,
       increased ? now : null,
@@ -572,7 +557,6 @@ export async function applyEpisodeUpdate(
     episodes_current: nextCurrent,
     episodes_total: nextTotal,
     last_checked_at: now,
-    status,
     has_unread: unread,
     last_notified_episodes: lastNotified,
     last_episode_at: increased ? now : existing.last_episode_at,

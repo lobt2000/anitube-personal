@@ -16,8 +16,8 @@ import type { TitleStatus } from '../db/types';
  * lists. Changes wait in a queue until the site accepts them (offline, logged out
  * and rate-limited changes are kept and retried).
  *
- * Not sent: automatic changes (a finished series moving to «Переглянуто»),
- * imports from the site, backup restores and deletions.
+ * Not sent: the app's own pick for a title added without one (a finished series
+ * lands in «Переглянуто»), imports from the site, backup restores and deletions.
  */
 
 /** The user moved a title to another list. */

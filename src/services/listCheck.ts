@@ -9,6 +9,8 @@ import type { SearchResult, TitleRow } from '../db/types';
 
 export type ListCard = {
   newsId: string;
+  /** The AniTube list it is on (/mylists/<nick>/<path>/). */
+  path: string;
   episodesCurrent: number | null;
   episodesTotal: number | null;
 };
@@ -40,6 +42,7 @@ export async function collectListCards(
         if (!newsId || cards.has(newsId)) continue;
         cards.set(newsId, {
           newsId,
+          path,
           episodesCurrent: item.episodesCurrent,
           episodesTotal: item.episodesTotal,
         });
@@ -104,4 +107,24 @@ export function planUpdateChecks(
     else plan.fullFetch.push(row);
   }
   return plan;
+}
+
+/**
+ * Titles an update check filed under «Переглянуто» by mistake. Up to 1.2.0 a check
+ * moved a «Переглядаю» title there once every episode was out, and never told
+ * AniTube, so they are the ones still on the AniTube «Переглядаю» list with every
+ * episode out.
+ */
+export function wronglyCompleted(
+  titles: TitleRow[],
+  cards: Map<string, ListCard>,
+  watchingPath: string,
+): TitleRow[] {
+  return titles.filter((row) => {
+    if (row.status !== 'completed') return false;
+    const total = row.episodes_total;
+    if (total == null || total <= 0 || row.episodes_current < total) return false;
+    const newsId = titleNewsId(row);
+    return newsId != null && cards.get(newsId)?.path === watchingPath;
+  });
 }
