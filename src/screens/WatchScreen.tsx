@@ -1,12 +1,95 @@
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useKeepAwake } from 'expo-keep-awake';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  BackHandler,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewNavigation } from 'react-native-webview';
 import { EpisodeStepper } from '../components/EpisodeStepper';
 import { addHistory, getTitleById, markTitleSeen, setWatchedEpisode } from '../db/database';
 import type { TitleRow } from '../db/types';
 import { USER_AGENT } from '../anitube/constants';
+import { holdSiteRequests } from '../anitube/fetch';
+import { newsIdFromUrl } from '../anitube/parser';
+import {
+  PLAYER_BRIDGE_JS,
+  parsePlayerMessage,
+  progressFromSite,
+  type WatchedMessage,
+} from '../anitube/playerBridge';
+import {
+  describeHttpError,
+  describeNetworkError,
+  type LoadErrorInfo,
+} from '../lib/webLoadError';
 import { colors, spacing } from '../theme';
+
+/**
+ * While the player is on screen, the app's own AniTube requests (update scan) wait:
+ * they share the phone's rate-limit budget with the page and its player.
+ */
+function useHoldSiteRequestsWhileActive() {
+  useEffect(() => {
+    let release: (() => void) | null = null;
+    const sync = (state: string) => {
+      if (state === 'active') {
+        release ??= holdSiteRequests();
+      } else {
+        // In the background, let the scan run (the background task needs it).
+        release?.();
+        release = null;
+      }
+    };
+    // Opened by a tap, so an unknown state means the app is in front.
+    sync(AppState.currentState ?? 'active');
+    const subscription = AppState.addEventListener('change', sync);
+    return () => {
+      subscription.remove();
+      release?.();
+    };
+  }, []);
+}
+
+function lockOrientation(lock: ScreenOrientation.OrientationLock) {
+  void ScreenOrientation.lockAsync(lock).catch(() => undefined);
+}
+
+/**
+ * Landscape while the video is fullscreen, even with the phone's auto-rotate off;
+ * portrait again when it leaves fullscreen and when the player closes.
+ */
+function useFullscreenOrientation() {
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (pending.current) clearTimeout(pending.current);
+      lockOrientation(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+    },
+    [],
+  );
+  return useCallback((on: boolean) => {
+    if (pending.current) clearTimeout(pending.current);
+    // Entering: after react-native-webview's own switch to "unspecified" on fullscreen.
+    pending.current = setTimeout(
+      () => {
+        pending.current = null;
+        lockOrientation(
+          on
+            ? ScreenOrientation.OrientationLock.LANDSCAPE
+            : ScreenOrientation.OrientationLock.PORTRAIT_UP,
+        );
+      },
+      on ? 250 : 0,
+    );
+  }, []);
+}
 
 type Props = {
   titleId: number | null;
@@ -18,9 +101,40 @@ type Props = {
 export function WatchScreen({ titleId, url, name, onBack }: Props) {
   const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<LoadErrorInfo | null>(null);
   const [title, setTitle] = useState<TitleRow | null>(null);
   const webRef = useRef<InstanceType<typeof WebView> | null>(null);
   const canGoBackRef = useRef(false);
+  /** Latest «watched» mark from the site's player (see PLAYER_BRIDGE_JS). */
+  const [siteMark, setSiteMark] = useState<WatchedMessage | null>(null);
+  const appliedMark = useRef<WatchedMessage | null>(null);
+  const fullscreenRef = useRef(false);
+  const setFullscreenOrientation = useFullscreenOrientation();
+
+  // The site's player marks an episode watched after 85% of it: move progress
+  // forward to match. Waits for the title to load; each mark is applied once
+  // (progress is capped at released episodes, so it may stay below the mark).
+  useEffect(() => {
+    if (!title || !siteMark || appliedMark.current === siteMark) return;
+    appliedMark.current = siteMark;
+    const newsId = title.news_id || newsIdFromUrl(title.anitube_url);
+    const next = progressFromSite(siteMark, newsId, title.watched_episode);
+    if (next == null) return;
+    void setWatchedEpisode(title.id, next).then((saved) =>
+      setTitle((current) => (current ? { ...current, watched_episode: saved } : current)),
+    );
+  }, [title, siteMark]);
+
+  // The video plays inside a cross-origin iframe, so the app can't see play/pause:
+  // keep the screen on for as long as the player is open.
+  useKeepAwake(undefined, { suppressDeactivateWarnings: true });
+  useHoldSiteRequestsWhileActive();
+
+  const retry = () => {
+    setLoadError(null);
+    setLoading(true);
+    webRef.current?.reload();
+  };
 
   useEffect(() => {
     if (titleId == null) return;
@@ -46,7 +160,12 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   // (without this, Back exits the whole app).
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (canGoBackRef.current) {
+      if (fullscreenRef.current) {
+        // Back leaves fullscreen first, like other video players.
+        webRef.current?.injectJavaScript(
+          '(document.exitFullscreen || document.webkitExitFullscreen || function () {}).call(document); true;',
+        );
+      } else if (canGoBackRef.current) {
         webRef.current?.goBack();
       } else {
         onBack();
@@ -77,26 +196,59 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
           />
         ) : null}
       </View>
-      <WebView
-        ref={webRef}
-        source={{ uri: url }}
-        userAgent={USER_AGENT}
-        onLoadEnd={() => setLoading(false)}
-        onNavigationStateChange={(nav: WebViewNavigation) => {
-          canGoBackRef.current = nav.canGoBack;
-        }}
-        allowsFullscreenVideo
-        setSupportMultipleWindows={false}
-        sharedCookiesEnabled
-        thirdPartyCookiesEnabled
-        mediaPlaybackRequiresUserAction={false}
-        style={styles.webview}
-      />
-      {loading ? (
-        <View style={styles.overlay}>
-          <ActivityIndicator color={colors.accent} size="large" />
-        </View>
-      ) : null}
+      {/* Overlays cover the page only, so «Назад» stays reachable. */}
+      <View style={styles.webArea}>
+        <WebView
+          ref={webRef}
+          source={{ uri: url }}
+          userAgent={USER_AGENT}
+          onLoadStart={() => setLoadError(null)}
+          onLoadEnd={() => setLoading(false)}
+          onError={(event) => {
+            // Our overlay replaces the library's "Error loading page" view.
+            event.preventDefault();
+            setLoadError(describeNetworkError(event.nativeEvent.description));
+          }}
+          onHttpError={(event) => setLoadError(describeHttpError(event.nativeEvent.statusCode))}
+          injectedJavaScript={PLAYER_BRIDGE_JS}
+          onMessage={(event) => {
+            const message = parsePlayerMessage(event.nativeEvent.data);
+            if (message?.type === 'fullscreen') {
+              fullscreenRef.current = message.on;
+              setFullscreenOrientation(message.on);
+            } else if (message?.type === 'watched' && titleId != null) {
+              setSiteMark(message);
+            }
+          }}
+          onNavigationStateChange={(nav: WebViewNavigation) => {
+            canGoBackRef.current = nav.canGoBack;
+          }}
+          allowsFullscreenVideo
+          setSupportMultipleWindows={false}
+          sharedCookiesEnabled
+          thirdPartyCookiesEnabled
+          mediaPlaybackRequiresUserAction={false}
+          style={styles.webview}
+        />
+        {loadError ? (
+          <View style={[styles.overlay, styles.errorOverlay]}>
+            <Text style={styles.errorTitle}>{loadError.title}</Text>
+            <Text style={styles.errorDetail}>{loadError.detail}</Text>
+            <Pressable
+              onPress={retry}
+              style={styles.retry}
+              accessibilityRole="button"
+              hitSlop={8}
+            >
+              <Text style={styles.retryText}>Спробувати ще</Text>
+            </Pressable>
+          </View>
+        ) : loading ? (
+          <View style={styles.overlay}>
+            <ActivityIndicator color={colors.accent} size="large" />
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -125,6 +277,9 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontWeight: '600',
   },
+  webArea: {
+    flex: 1,
+  },
   webview: {
     flex: 1,
     backgroundColor: colors.bg,
@@ -134,5 +289,35 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(15,20,25,0.35)',
+  },
+  errorOverlay: {
+    backgroundColor: colors.bg,
+    paddingHorizontal: spacing.xl,
+    gap: spacing.md,
+  },
+  errorTitle: {
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  errorDetail: {
+    color: colors.textMuted,
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
+  },
+  retry: {
+    marginTop: spacing.sm,
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: spacing.xl,
+    paddingVertical: spacing.md,
+  },
+  retryText: {
+    color: colors.text,
+    fontWeight: '700',
   },
 });

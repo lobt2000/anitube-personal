@@ -68,4 +68,46 @@ assert.equal(parseRetryAfterMs(null, 2), 4000, 'exponential fallback');
   assert.ok(starts[1] - starts[0] >= 55 && starts[2] - starts[1] >= 55, `gaps: ${starts}`);
 }
 
+// waitBeforeRequest holds queued requests until it resolves (player open → scan pauses)
+{
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response('ok');
+  }) as typeof fetch;
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const f = createThrottledFetcher({ minGapMs: 0, waitBeforeRequest: () => gate });
+  const pending = f('https://x.test/gated');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls, 0, 'no request while the gate is closed');
+  open();
+  const res = await pending;
+  assert.equal(res.status, 200);
+  assert.equal(calls, 1);
+}
+
+// POST passes method, body and merged headers through (AniTube list changes)
+{
+  let seen: RequestInit | undefined;
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    seen = init;
+    return new Response('{"success":true}');
+  }) as typeof fetch;
+  const f = createThrottledFetcher({ minGapMs: 0, headers: { 'User-Agent': 'ua' } });
+  await f('https://x.test/post', {
+    method: 'POST',
+    body: 'a=1',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  });
+  assert.equal(seen?.method, 'POST');
+  assert.equal(seen?.body, 'a=1');
+  assert.deepEqual(seen?.headers, {
+    'User-Agent': 'ua',
+    'Content-Type': 'application/x-www-form-urlencoded',
+  });
+}
+
 console.log('ok: throttled fetch');

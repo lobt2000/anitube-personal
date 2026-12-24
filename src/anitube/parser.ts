@@ -7,7 +7,7 @@ import type {
 import { SITE_ORIGIN } from './constants';
 import { absolutizeUrl, decodeEntities, matchAll, matchFirst, stripTags } from './html';
 
-function newsIdFromUrl(url: string): string | null {
+export function newsIdFromUrl(url: string): string | null {
   const m = url.match(/\/(\d+)-[^/]+\.html/);
   return m?.[1] ?? null;
 }

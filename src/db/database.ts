@@ -1,6 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import { isPlaceholderTitle } from '../anitube/parser';
 import { orderByFor, type ListSort } from '../lib/listSort';
+import { SITE_SYNC_DDL } from './siteSyncQueue';
 import type {
   HistoryEvent,
   HistoryRow,
@@ -22,6 +23,8 @@ const TITLE_MIGRATIONS: [string, string][] = [
   ['last_opened_at', 'TEXT'],
   // When the released episode count last grew (drives the "recently updated" sort).
   ['last_episode_at', 'TEXT'],
+  // Last full page read by the update scan; list pages cover the rest (see listCheck).
+  ['last_full_check_at', 'TEXT'],
 ];
 
 /** Anything that can run queries: the main connection or a transaction. */
@@ -129,6 +132,7 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
           fetched_at TEXT NOT NULL
         );
       `);
+      await db.execAsync(SITE_SYNC_DDL);
       // migrate older installs: add any missing titles columns
       const cols = new Set(
         (await db.getAllAsync<{ name: string }>('PRAGMA table_info(titles)')).map((c) => c.name),
@@ -436,6 +440,14 @@ export async function getSetting(key: string): Promise<string | null> {
 /** ISO time of the last scan that checked at least one title (null before the first). */
 export async function getLastUpdateCheckAt(): Promise<string | null> {
   return getSetting('last_update_check_at');
+}
+
+export async function markFullCheck(id: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE titles SET last_full_check_at = ? WHERE id = ?', [
+    new Date().toISOString(),
+    id,
+  ]);
 }
 
 export async function setTitleStatus(id: number, status: TitleStatus): Promise<void> {
