@@ -14,6 +14,11 @@ assert.deepEqual(parsePlayerMessage('{"type":"watched","newsId":"6085","episode"
 assert.equal(parsePlayerMessage('not json'), null);
 assert.equal(parsePlayerMessage('{"type":"watched","newsId":"6085","episode":"5"}'), null);
 assert.equal(parsePlayerMessage('{"type":"page","items":[]}'), null, 'other WebView messages');
+assert.deepEqual(parsePlayerMessage('{"type":"fullscreen","on":true}'), {
+  type: 'fullscreen',
+  on: true,
+});
+assert.equal(parsePlayerMessage('{"type":"fullscreen","on":"yes"}'), null);
 
 const watched = { type: 'watched', newsId: '6085', episode: 5 } as const;
 
@@ -42,6 +47,7 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
   }));
   const posted: string[] = [];
   const timers: (() => void)[] = [];
+  const listeners: Record<string, (() => void)[]> = {};
   const flushTimers = () => timers.splice(0).forEach((fn) => fn());
   let observed: (() => void) | null = null;
   const window: Record<string, unknown> = {
@@ -62,8 +68,12 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
     setTimeout: (fn: () => void) => timers.push(fn),
     document: {
       body: {},
+      fullscreenElement: null as unknown,
       querySelector: () => ({}),
       querySelectorAll: () => marks,
+      addEventListener: (type: string, listener: () => void) => {
+        (listeners[type] ??= []).push(listener);
+      },
     },
   };
   const { runInNewContext } = await import('node:vm');
@@ -84,6 +94,21 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
   flushTimers();
   assert.equal(JSON.parse(posted.at(-1)!).episode, 13);
   assert.equal(posted.length, 2);
+
+  // Fullscreen in or out (the iframe's video going fullscreen fires this in the page too);
+  // Chromium fires the prefixed event as well, so each change is posted once
+  const fire = () =>
+    [...(listeners.fullscreenchange ?? []), ...(listeners.webkitfullscreenchange ?? [])].forEach(
+      (fn) => fn(),
+    );
+  sandbox.document.fullscreenElement = {};
+  fire();
+  sandbox.document.fullscreenElement = null;
+  fire();
+  assert.deepEqual(posted.slice(2).map((m) => JSON.parse(m)), [
+    { type: 'fullscreen', on: true },
+    { type: 'fullscreen', on: false },
+  ]);
 }
 
 console.log('ok: player bridge');

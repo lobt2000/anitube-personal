@@ -1,5 +1,6 @@
 import { useKeepAwake } from 'expo-keep-awake';
-import { useEffect, useRef, useState } from 'react';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -21,7 +22,7 @@ import {
   PLAYER_BRIDGE_JS,
   parsePlayerMessage,
   progressFromSite,
-  type PlayerMessage,
+  type WatchedMessage,
 } from '../anitube/playerBridge';
 import {
   describeHttpError,
@@ -56,6 +57,40 @@ function useHoldSiteRequestsWhileActive() {
   }, []);
 }
 
+function lockOrientation(lock: ScreenOrientation.OrientationLock) {
+  void ScreenOrientation.lockAsync(lock).catch(() => undefined);
+}
+
+/**
+ * Landscape while the video is fullscreen, even with the phone's auto-rotate off;
+ * portrait again when it leaves fullscreen and when the player closes.
+ */
+function useFullscreenOrientation() {
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (pending.current) clearTimeout(pending.current);
+      lockOrientation(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+    },
+    [],
+  );
+  return useCallback((on: boolean) => {
+    if (pending.current) clearTimeout(pending.current);
+    // Entering: after react-native-webview's own switch to "unspecified" on fullscreen.
+    pending.current = setTimeout(
+      () => {
+        pending.current = null;
+        lockOrientation(
+          on
+            ? ScreenOrientation.OrientationLock.LANDSCAPE
+            : ScreenOrientation.OrientationLock.PORTRAIT_UP,
+        );
+      },
+      on ? 250 : 0,
+    );
+  }, []);
+}
+
 type Props = {
   titleId: number | null;
   url: string;
@@ -71,8 +106,10 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   const webRef = useRef<InstanceType<typeof WebView> | null>(null);
   const canGoBackRef = useRef(false);
   /** Latest «watched» mark from the site's player (see PLAYER_BRIDGE_JS). */
-  const [siteMark, setSiteMark] = useState<PlayerMessage | null>(null);
-  const appliedMark = useRef<PlayerMessage | null>(null);
+  const [siteMark, setSiteMark] = useState<WatchedMessage | null>(null);
+  const appliedMark = useRef<WatchedMessage | null>(null);
+  const fullscreenRef = useRef(false);
+  const setFullscreenOrientation = useFullscreenOrientation();
 
   // The site's player marks an episode watched after 85% of it: move progress
   // forward to match. Waits for the title to load; each mark is applied once
@@ -123,7 +160,12 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   // (without this, Back exits the whole app).
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (canGoBackRef.current) {
+      if (fullscreenRef.current) {
+        // Back leaves fullscreen first, like other video players.
+        webRef.current?.injectJavaScript(
+          '(document.exitFullscreen || document.webkitExitFullscreen || function () {}).call(document); true;',
+        );
+      } else if (canGoBackRef.current) {
         webRef.current?.goBack();
       } else {
         onBack();
@@ -170,9 +212,13 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
           onHttpError={(event) => setLoadError(describeHttpError(event.nativeEvent.statusCode))}
           injectedJavaScript={PLAYER_BRIDGE_JS}
           onMessage={(event) => {
-            if (titleId == null) return;
             const message = parsePlayerMessage(event.nativeEvent.data);
-            if (message) setSiteMark(message);
+            if (message?.type === 'fullscreen') {
+              fullscreenRef.current = message.on;
+              setFullscreenOrientation(message.on);
+            } else if (message?.type === 'watched' && titleId != null) {
+              setSiteMark(message);
+            }
           }}
           onNavigationStateChange={(nav: WebViewNavigation) => {
             canGoBackRef.current = nav.canGoBack;

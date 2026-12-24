@@ -5,6 +5,10 @@
  * marks of episodes watched before. The script reports the highest marked
  * episode, with the page's news id so a different title opened inside the
  * player is never confused with the tracked one.
+ *
+ * It also reports fullscreen in and out: when the iframe's video goes
+ * fullscreen, the page gets `fullscreenchange` too (its iframe element becomes
+ * the page's fullscreen element), so the app can turn the screen to landscape.
  */
 export const PLAYER_BRIDGE_JS = String.raw`
 (function () {
@@ -50,15 +54,26 @@ export const PLAYER_BRIDGE_JS = String.raw`
     }).observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
   }
   reportWatched();
+
+  var lastFullscreen = false;
+  function reportFullscreen() {
+    var on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    if (on === lastFullscreen) return;
+    lastFullscreen = on;
+    post({ type: 'fullscreen', on: on });
+  }
+  document.addEventListener('fullscreenchange', reportFullscreen);
+  document.addEventListener('webkitfullscreenchange', reportFullscreen);
 })();
 true;
 `;
 
-export type PlayerMessage = { type: 'watched'; newsId: string; episode: number };
+export type WatchedMessage = { type: 'watched'; newsId: string; episode: number };
+export type PlayerMessage = WatchedMessage | { type: 'fullscreen'; on: boolean };
 
 /** A message from PLAYER_BRIDGE_JS, or null for anything else. */
 export function parsePlayerMessage(raw: string): PlayerMessage | null {
-  let data: { type?: unknown; newsId?: unknown; episode?: unknown };
+  let data: { type?: unknown; newsId?: unknown; episode?: unknown; on?: unknown };
   try {
     data = JSON.parse(raw);
   } catch {
@@ -72,6 +87,9 @@ export function parsePlayerMessage(raw: string): PlayerMessage | null {
   ) {
     return { type: 'watched', newsId: data.newsId, episode: data.episode };
   }
+  if (data.type === 'fullscreen' && typeof data.on === 'boolean') {
+    return { type: 'fullscreen', on: data.on };
+  }
   return null;
 }
 
@@ -80,7 +98,7 @@ export function parsePlayerMessage(raw: string): PlayerMessage | null {
  * only for the open title, and only forward (the user may have set it by hand).
  */
 export function progressFromSite(
-  message: PlayerMessage,
+  message: WatchedMessage,
   newsId: string | null,
   watchedEpisode: number,
 ): number | null {
