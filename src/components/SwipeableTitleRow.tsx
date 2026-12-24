@@ -60,13 +60,16 @@ function ActionPanel({
   );
 }
 
+/** Last measured row width: rows mounted later start with it (one render instead of two). */
+let lastRowWidth = 0;
+
 /** Swipe right for «+1», swipe left to mark as seen. A full swipe acts; there are no buttons. */
 export function SwipeableTitleRow({ title, children, onIncrement, onMarkSeen }: Props) {
   const ref = useRef<SwipeableMethods>(null);
   const increment = canIncrement(title);
   const markSeen = canMarkSeen(title);
   const windowWidth = useWindowDimensions().width;
-  const [rowWidth, setRowWidth] = useState(0);
+  const [rowWidth, setRowWidth] = useState(lastRowWidth);
   const threshold = (rowWidth || windowWidth) * SWIPE_THRESHOLD;
 
   const actions = [
@@ -92,7 +95,12 @@ export function SwipeableTitleRow({ title, children, onIncrement, onMarkSeen }: 
   };
 
   return (
-    <View onLayout={(event) => setRowWidth(event.nativeEvent.layout.width)}>
+    <View
+      onLayout={(event) => {
+        lastRowWidth = event.nativeEvent.layout.width;
+        setRowWidth(lastRowWidth);
+      }}
+    >
       <Swipeable
         ref={ref}
         dragOffsetFromLeft={DRAG_OFFSET}

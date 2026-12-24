@@ -1,13 +1,10 @@
 import { fetchCatalogPage } from '../anitube/fetch';
 import {
   getCatalogMeta,
-  importCatalogEntries,
   refreshCatalogEntryCount,
   setCatalogMeta,
   upsertCatalogEntries,
 } from '../db/catalog';
-import type { CatalogEntry } from '../db/types';
-import { parseCatalogJsonl } from './wikiExport';
 
 const STABLE_PAGES_TO_STOP = 2;
 const HARD_PAGE_CAP = 40;
@@ -109,21 +106,4 @@ export async function syncCatalogIncremental(options?: {
     maxPage,
     entryCount,
   };
-}
-
-export async function importCatalogFromJsonl(
-  text: string,
-  version?: string,
-): Promise<number> {
-  const entries = parseCatalogJsonl(text);
-  if (!entries.length) return 0;
-  return importCatalogEntries(entries, version);
-}
-
-export async function importCatalogFromEntries(
-  entries: CatalogEntry[],
-  version?: string,
-): Promise<number> {
-  if (!entries.length) return 0;
-  return importCatalogEntries(entries, version);
 }

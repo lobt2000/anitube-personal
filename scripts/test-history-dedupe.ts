@@ -12,15 +12,15 @@ function listHistoryDeduped(
   // Keep in sync with listHistory() in src/db/database.ts
   return db
     .prepare(
-      `SELECT h.*, t.name, t.poster_url, t.anitube_url
-       FROM history h
+      `SELECT h.id, h.title_id, h.event, h.at, h.note, t.name, t.poster_url, t.anitube_url
+       FROM (
+         SELECT *, ROW_NUMBER() OVER (
+           PARTITION BY title_id ORDER BY datetime(at) DESC, id DESC
+         ) AS rn
+         FROM history
+       ) h
        JOIN titles t ON t.id = h.title_id
-       WHERE h.id = (
-         SELECT h2.id FROM history h2
-         WHERE h2.title_id = h.title_id
-         ORDER BY datetime(h2.at) DESC, h2.id DESC
-         LIMIT 1
-       )
+       WHERE h.rn = 1
        ORDER BY datetime(h.at) DESC
        LIMIT ?`,
     )

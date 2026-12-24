@@ -1,7 +1,7 @@
 import { createHold } from '../lib/hold';
 import { createThrottledFetcher } from '../net/throttledFetch';
 import { SITE_ORIGIN, USER_AGENT } from './constants';
-import { hasNextListPage, listPageUrl, parseListPage } from './lists';
+import { hasNextListPage, listPageUrl } from './lists';
 import { parseMyListResponse, type MyListResult } from './myLists';
 import {
   animeListPageUrl,
@@ -71,7 +71,7 @@ export async function fetchMyListPage(
   page: number,
 ): Promise<{ items: SearchResult[]; hasNext: boolean }> {
   const html = await fetchText(listPageUrl(username, path, page));
-  return { items: parseListPage(html), hasNext: hasNextListPage(html, page) };
+  return { items: parseSearchResults(html), hasNext: hasNextListPage(html, page) };
 }
 
 export async function fetchAnimeMetadata(url: string): Promise<ParsedAnime> {

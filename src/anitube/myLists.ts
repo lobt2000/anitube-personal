@@ -21,6 +21,11 @@ export function siteStatusId(status: TitleStatus): string {
   }
 }
 
+/** AniTube's "not logged in" reply ("Помилка: ви не авторизовані"). */
+export function isAuthMessage(message: string): boolean {
+  return /авториз/i.test(message);
+}
+
 export type MyListResult =
   | { ok: true }
   | { ok: false; reason: 'auth' | 'rejected'; message: string };
@@ -38,5 +43,5 @@ export function parseMyListResponse(text: string): MyListResult {
   }
   if (data.success === true) return { ok: true };
   const message = typeof data.message === 'string' ? data.message : 'AniTube відхилив зміну';
-  return { ok: false, reason: /авториз/i.test(message) ? 'auth' : 'rejected', message };
+  return { ok: false, reason: isAuthMessage(message) ? 'auth' : 'rejected', message };
 }

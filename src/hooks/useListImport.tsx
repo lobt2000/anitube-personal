@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
@@ -18,7 +18,7 @@ import {
   usernameFromUrl,
 } from '../anitube/lists';
 import { SITE_ORIGIN, USER_AGENT } from '../anitube/constants';
-import { getSetting, setSetting, upsertFromListItem } from '../db/database';
+import { getUsername, saveUsername, upsertFromListItem } from '../db/database';
 import type { SearchResult } from '../db/types';
 import { colors, spacing } from '../theme';
 
@@ -44,17 +44,13 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
   const expectedPageRef = useRef(1);
 
   useEffect(() => {
-    void getSetting('anitube_username').then((v) => {
+    void getUsername().then((v) => {
       if (v) {
         setUsername(v);
         usernameRef.current = v;
       }
     });
   }, []);
-
-  useEffect(() => {
-    phaseRef.current = phase;
-  }, [phase]);
 
   useEffect(() => {
     usernameRef.current = username;
@@ -66,8 +62,7 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
     onFinishedRef.current = options?.onFinished;
   }, [options?.onFinished]);
 
-  const queue = useMemo(() => buildImportQueue(username), [username]);
-
+  /** The only way phase changes, so phaseRef is always current. */
   const setPhaseSafe = (p: ImportPhase) => {
     phaseRef.current = p;
     setPhase(p);
@@ -76,11 +71,10 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
   const loadListUrl = useCallback((url: string, page: number, remount: boolean) => {
     expectedPageRef.current = page;
     // Never append ?cachebust — AniTube/DLE often ignores or resets pagination.
+    setWebUri(url);
     if (remount) {
-      setWebUri(url);
       setWebKey((k) => k + 1);
     } else {
-      setWebUri(url);
       // Prefer in-place navigation so cookies/session stay warm.
       const js = `window.location.assign(${JSON.stringify(url)}); true;`;
       webRef.current?.injectJavaScript(js);
@@ -102,10 +96,10 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
       Alert.alert('Потрібен нік', 'Вкажіть ваш логін AniTube (як у профілі /user/ІМʼЯ).');
       return;
     }
-    void setSetting('anitube_username', user);
+    void saveUsername(user);
     usernameRef.current = user;
     setUsername(user);
-    jobsRef.current = queue.map((j) => ({
+    jobsRef.current = buildImportQueue(user).map((j) => ({
       ...j,
       seenUrls: new Set<string>(),
       maxPage: undefined,
@@ -121,7 +115,7 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
     setStatusText(`Імпорт: ${first.label} (стор. 1)…`);
     setLastDebug(null);
     loadListUrl(listPageUrl(user, first.path, first.page), first.page, true);
-  }, [queue, username, loadListUrl]);
+  }, [username, loadListUrl]);
 
   const advanceOrFinish = useCallback(() => {
     jobsRef.current.shift();
@@ -145,7 +139,6 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
       path?: string;
       title?: string;
       items?: ScrapedItem[];
-      articles?: number;
       maxPage?: number;
       currentPage?: number;
       hasNext?: boolean;
@@ -179,11 +172,12 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
         if (detected) {
           setUsername(detected);
           usernameRef.current = detected;
-          await setSetting('anitube_username', detected);
+          await saveUsername(detected);
         }
+        const who = usernameRef.current; // the detected nick, else the one typed
         setStatusText(
-          detected || usernameRef.current
-            ? `Ви увійшли${detected || usernameRef.current ? ` як ${detected || usernameRef.current}` : ''}. Натисніть «Імпортувати списки».`
+          who
+            ? `Ви увійшли як ${who}. Натисніть «Імпортувати списки».`
             : 'Ви увійшли. Вкажіть нік і натисніть «Імпортувати списки».',
         );
         setPhaseSafe('idle');

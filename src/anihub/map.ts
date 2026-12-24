@@ -1,5 +1,5 @@
 import { getCatalogByUrl } from '../db/catalog';
-import { getDb } from '../db/database';
+import { getDb, selectIn } from '../db/database';
 import type {
   AniHubListItem,
   AniHubMapRow,
@@ -10,11 +10,9 @@ import { BATCH_LIMIT, MAP_COOLDOWN_DAYS } from './constants';
 import { applyAniHubMapMigrations } from './mapSchema';
 import { pickConfidentMatch } from './match';
 
-export { applyAniHubMapMigrations } from './mapSchema';
-
 let schemaReady = false;
 
-export async function ensureAniHubMapSchema(): Promise<void> {
+async function ensureAniHubMapSchema(): Promise<void> {
   if (schemaReady) return;
   const db = await getDb();
   await applyAniHubMapMigrations({
@@ -24,9 +22,14 @@ export async function ensureAniHubMapSchema(): Promise<void> {
   schemaReady = true;
 }
 
-export async function getAniHubMap(anitubeUrl: string): Promise<AniHubMapRow | null> {
+/** The database, with anihub_map migrated (lazily: a failure only breaks AniHub features). */
+async function mapDb() {
   await ensureAniHubMapSchema();
-  const db = await getDb();
+  return getDb();
+}
+
+export async function getAniHubMap(anitubeUrl: string): Promise<AniHubMapRow | null> {
+  const db = await mapDb();
   return db.getFirstAsync<AniHubMapRow>(
     'SELECT * FROM anihub_map WHERE anitube_url = ?',
     [anitubeUrl],
@@ -58,8 +61,7 @@ async function upsertMap(row: {
   hasUkrainianDub?: boolean | null;
   withMeta?: boolean;
 }): Promise<void> {
-  await ensureAniHubMapSchema();
-  const db = await getDb();
+  const db = await mapDb();
   const now = new Date().toISOString();
   const metaAt = row.withMeta ? now : null;
   const dub =
@@ -107,15 +109,13 @@ export async function applyAniHubEnrichmentToLocal(
   item: AniHubListItem,
 ): Promise<boolean> {
   const db = await getDb();
+  const genres = genresFromItem(item);
+  const isEmpty = (json: string | null) => !json || json === '[]';
   let changed = false;
 
   const cat = await getCatalogByUrl(anitubeUrl);
   if (cat) {
-    const genresJson =
-      item.genres.length &&
-      (!cat.categories_json || cat.categories_json === '[]')
-        ? JSON.stringify(item.genres)
-        : null;
+    const genresJson = isEmpty(cat.categories_json) ? genres : null;
     const poster = !cat.poster_url && item.poster_url ? item.poster_url : null;
     const description =
       !cat.description && item.description ? item.description : null;
@@ -126,10 +126,7 @@ export async function applyAniHubEnrichmentToLocal(
         `UPDATE catalog SET
           poster_url = COALESCE(?, poster_url),
           description = COALESCE(?, description),
-          categories_json = CASE
-            WHEN categories_json IS NULL OR categories_json = '[]' THEN COALESCE(?, categories_json)
-            ELSE categories_json
-          END,
+          categories_json = COALESCE(?, categories_json),
           dub_sub_label = COALESCE(?, dub_sub_label)
          WHERE anitube_url = ?`,
         [poster, description, genresJson, dubLabel, anitubeUrl],
@@ -145,19 +142,13 @@ export async function applyAniHubEnrichmentToLocal(
     anitubeUrl,
   ]);
   if (title) {
-    const genresJson =
-      item.genres.length && (!title.genres_json || title.genres_json === '[]')
-        ? JSON.stringify(item.genres)
-        : null;
+    const genresJson = isEmpty(title.genres_json) ? genres : null;
     const poster = !title.poster_url && item.poster_url ? item.poster_url : null;
     if (genresJson || poster) {
       await db.runAsync(
         `UPDATE titles SET
           poster_url = COALESCE(?, poster_url),
-          genres_json = CASE
-            WHEN genres_json IS NULL OR genres_json = '[]' THEN COALESCE(?, genres_json)
-            ELSE genres_json
-          END
+          genres_json = COALESCE(?, genres_json)
          WHERE anitube_url = ?`,
         [poster, genresJson, anitubeUrl],
       );
@@ -202,7 +193,6 @@ export async function resolveAniHubId(input: {
   type?: string | null;
   malId?: number | null;
 }): Promise<number | null> {
-  await ensureAniHubMapSchema();
   const existing = await getAniHubMap(input.anitubeUrl);
   if (existing?.anihub_id != null) return existing.anihub_id;
   if (inCooldown(existing)) return null;
@@ -235,7 +225,6 @@ export async function resolveAniHubId(input: {
 export async function enrichMappedTitle(
   anitubeUrl: string,
 ): Promise<boolean> {
-  await ensureAniHubMapSchema();
   const row = await getAniHubMap(anitubeUrl);
   if (row?.anihub_id == null) return false;
   try {
@@ -256,59 +245,39 @@ export async function listMappedByAniHubIds(
   ids: number[],
 ): Promise<Map<number, string>> {
   await ensureAniHubMapSchema();
-  const out = new Map<number, string>();
-  if (!ids.length) return out;
-  const db = await getDb();
-  const placeholders = ids.map(() => '?').join(',');
-  const rows = await db.getAllAsync<{ anihub_id: number; anitube_url: string }>(
-    `SELECT anihub_id, anitube_url FROM anihub_map
-     WHERE anihub_id IS NOT NULL AND anihub_id IN (${placeholders})`,
+  const rows = await selectIn<{ anihub_id: number; anitube_url: string }>(
     ids,
+    (placeholders) => `SELECT anihub_id, anitube_url FROM anihub_map
+     WHERE anihub_id IS NOT NULL AND anihub_id IN (${placeholders})`,
   );
-  for (const row of rows) out.set(row.anihub_id, row.anitube_url);
-  return out;
+  return new Map(rows.map((row) => [row.anihub_id, row.anitube_url]));
 }
 
 /** MAL id → AniTube URL for titles we've mapped (via AniHub) that carry a mal_id. */
 export async function listMappedByMalIds(malIds: number[]): Promise<Map<number, string>> {
   await ensureAniHubMapSchema();
-  const out = new Map<number, string>();
-  const unique = [...new Set(malIds)];
-  if (!unique.length) return out;
-  const db = await getDb();
-  for (let i = 0; i < unique.length; i += 500) {
-    const part = unique.slice(i, i + 500);
-    const rows = await db.getAllAsync<{ mal_id: number; anitube_url: string }>(
-      `SELECT mal_id, anitube_url FROM anihub_map
-       WHERE mal_id IN (${part.map(() => '?').join(',')})`,
-      part,
-    );
-    for (const row of rows) out.set(row.mal_id, row.anitube_url);
-  }
-  return out;
+  const rows = await selectIn<{ mal_id: number; anitube_url: string }>(
+    malIds,
+    (placeholders) => `SELECT mal_id, anitube_url FROM anihub_map WHERE mal_id IN (${placeholders})`,
+  );
+  return new Map(rows.map((row) => [row.mal_id, row.anitube_url]));
 }
 
 export async function listAniHubMapsByUrls(
   urls: string[],
 ): Promise<Map<string, AniHubMapRow>> {
   await ensureAniHubMapSchema();
-  const out = new Map<string, AniHubMapRow>();
-  if (!urls.length) return out;
-  const db = await getDb();
-  const placeholders = urls.map(() => '?').join(',');
-  const rows = await db.getAllAsync<AniHubMapRow>(
-    `SELECT * FROM anihub_map WHERE anitube_url IN (${placeholders})`,
+  const rows = await selectIn<AniHubMapRow>(
     urls,
+    (placeholders) => `SELECT * FROM anihub_map WHERE anitube_url IN (${placeholders})`,
   );
-  for (const row of rows) out.set(row.anitube_url, row);
-  return out;
+  return new Map(rows.map((row) => [row.anitube_url, row]));
 }
 
 export async function runAniHubMapBatch(
   limit = BATCH_LIMIT,
 ): Promise<{ attempted: number; mapped: number; enriched: number }> {
-  await ensureAniHubMapSchema();
-  const db = await getDb();
+  const db = await mapDb();
   // Single joined read instead of 2 lookups per title on every batch.
   const titles = await db.getAllAsync<{
     anitube_url: string;

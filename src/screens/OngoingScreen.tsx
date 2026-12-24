@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useFocusEffect, useNavigation } from 'expo-router';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
   FlatList,
@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { ListSeparator } from '../components/ListSeparator';
 import { EmptyState } from '../components/EmptyState';
 import { SkeletonList } from '../components/SkeletonCard';
 import { SortSheet } from '../components/SortSheet';
@@ -18,7 +19,7 @@ import { SwipeableTitleRow } from '../components/SwipeableTitleRow';
 import { TitleActionsSheet } from '../components/TitleActionsSheet';
 import { TitleCard } from '../components/TitleCard';
 import { UndoToast } from '../components/UndoToast';
-import { STATUS_LABELS } from '../anitube/lists';
+import { LIST_DEFS, STATUS_LABELS } from '../anitube/lists';
 import {
   countTitles,
   deleteTitle,
@@ -69,11 +70,7 @@ type Filter = TitleStatus | 'all' | 'favorites' | 'continue';
 
 const FILTERS: { key: Filter; label: string }[] = [
   { key: 'continue', label: 'Продовжити' },
-  { key: 'watching', label: 'Переглядаю' },
-  { key: 'planned', label: 'Заплановано' },
-  { key: 'completed', label: 'Переглянуто' },
-  { key: 'on_hold', label: 'Відкладено' },
-  { key: 'dropped', label: 'Покинуто' },
+  ...LIST_DEFS.map((d) => ({ key: d.status, label: d.label })),
   { key: 'favorites', label: 'Улюблені' },
   { key: 'all', label: 'Усі' },
 ];
@@ -113,6 +110,45 @@ function scanLabel(scan: UpdateProgress): string {
     : 'Перевіряю оновлення…';
 }
 
+// WatchScreen marks the title seen; the list reloads when this tab regains focus.
+function openTitle(item: TitleRow) {
+  openWatch({
+    titleId: item.id,
+    url: item.anitube_url,
+    name: item.name,
+  });
+}
+
+type RowProps = {
+  item: TitleRow;
+  onActions(item: TitleRow): void;
+  onIncrement(item: TitleRow): Promise<void>;
+  onMarkSeen(item: TitleRow): Promise<void>;
+};
+
+/**
+ * One list row. Memoized with stable callbacks, so typing in the search box or a
+ * scan progress tick re-renders the screen without re-rendering every row.
+ */
+const ListRow = memo(function ListRow({ item, onActions, onIncrement, onMarkSeen }: RowProps) {
+  return (
+    <SwipeableTitleRow
+      title={item}
+      onIncrement={() => void onIncrement(item)}
+      onMarkSeen={() => void onMarkSeen(item)}
+    >
+      <TitleCard
+        name={item.name}
+        posterUrl={item.poster_url}
+        subtitle={subtitleFor(item)}
+        badge={item.has_unread ? 'NEW' : null}
+        onPress={() => openTitle(item)}
+        onLongPress={() => onActions(item)}
+      />
+    </SwipeableTitleRow>
+  );
+});
+
 /** How long a delete can be undone; the toast is visible for the same time. */
 const UNDO_DELAY_MS = 5000;
 
@@ -121,8 +157,6 @@ const REFRESH_SPINNER_MS = 600;
 
 /** Heal legacy placeholder names once per app session, not on every list load. */
 let healOnce: Promise<unknown> | null = null;
-
-const Separator = () => <View style={{ height: spacing.sm }} />;
 
 function HeaderButtons({ onSort }: { onSort: () => void }) {
   return (
@@ -202,21 +236,15 @@ export function OngoingScreen() {
   const [removedIds, setRemovedIds] = useState<ReadonlySet<number>>(() => new Set());
   const [toast, setToast] = useState<{ id: number; name: string } | null>(null);
 
-  // The pending deletes outlive renders, so they reach `load` through a ref.
-  const loadRef = useRef(load);
-  useEffect(() => {
-    loadRef.current = load;
-  }, [load]);
-
   // Any scan (app launch, pull, background) shows its progress; when it ends, NEW badges appear.
   useEffect(() => {
     let running = false;
     return subscribeUpdateProgress((next) => {
       setScan(next);
-      if (running && !next) void loadRef.current().catch(() => undefined);
+      if (running && !next) void load().catch(() => undefined);
       running = next != null;
     });
-  }, []);
+  }, [load]);
 
   const unhide = useCallback((id: number) => {
     setRemovedIds((ids) => new Set([...ids].filter((other) => other !== id)));
@@ -231,7 +259,8 @@ export function OngoingScreen() {
         setTitles((rows) => rows.filter((row) => row.id !== id));
       } finally {
         // Reload before unhiding, so the deleted row can't flash back.
-        await loadRef.current().catch(() => undefined);
+        // (`load` reads the latest filter and sort through a ref, so this copy stays current.)
+        await load().catch(() => undefined);
         unhide(id);
       }
     }, UNDO_DELAY_MS),
@@ -331,41 +360,50 @@ export function OngoingScreen() {
     void setSetting('list_sort', next).catch(() => undefined);
   };
 
-  // WatchScreen marks the title seen; the list reloads when this tab regains focus.
-  const openTitle = (item: TitleRow) => {
-    openWatch({
-      titleId: item.id,
-      url: item.anitube_url,
-      name: item.name,
-    });
-  };
-
-  const patchRow = (id: number, patch: Partial<TitleRow>) => {
+  const patchRow = useCallback((id: number, patch: Partial<TitleRow>) => {
     setTitles((rows) => rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
-  };
+  }, []);
 
   /** Episode being written per title, so a second quick swipe counts on top of the first. */
   const pendingEpisodes = useRef(new Map<number, number>());
 
   // Swipes patch the row in place; re-sorting and filtering wait for the next reload.
-  const incrementEpisode = async (item: TitleRow) => {
-    tapLight();
-    const pending = pendingEpisodes.current;
-    const next = (pending.get(item.id) ?? item.watched_episode) + 1;
-    pending.set(item.id, next);
-    try {
-      const watched_episode = await setWatchedEpisode(item.id, next);
-      patchRow(item.id, { watched_episode });
-    } finally {
-      if (pending.get(item.id) === next) pending.delete(item.id);
-    }
-  };
+  const incrementEpisode = useCallback(
+    async (item: TitleRow) => {
+      tapLight();
+      const pending = pendingEpisodes.current;
+      const next = (pending.get(item.id) ?? item.watched_episode) + 1;
+      pending.set(item.id, next);
+      try {
+        const watched_episode = await setWatchedEpisode(item.id, next);
+        patchRow(item.id, { watched_episode });
+      } finally {
+        if (pending.get(item.id) === next) pending.delete(item.id);
+      }
+    },
+    [patchRow],
+  );
 
-  const markSeen = async (item: TitleRow) => {
-    tapLight();
-    await markTitleSeen(item.id);
-    patchRow(item.id, { has_unread: 0 });
-  };
+  const markSeen = useCallback(
+    async (item: TitleRow) => {
+      tapLight();
+      await markTitleSeen(item.id);
+      patchRow(item.id, { has_unread: 0 });
+    },
+    [patchRow],
+  );
+
+  const renderItem = useCallback(
+    ({ item }: { item: TitleRow }) => (
+      <ListRow
+        item={item}
+        onActions={setSheetTitle}
+        onIncrement={incrementEpisode}
+        onMarkSeen={markSeen}
+      />
+    ),
+    [incrementEpisode, markSeen],
+  );
 
   /** Apply a change, then refresh both the list and the open sheet. */
   const updateSheet = async (change: (t: TitleRow) => Promise<Partial<TitleRow>>) => {
@@ -492,23 +530,8 @@ export function OngoingScreen() {
               />
             )
           }
-          renderItem={({ item }) => (
-            <SwipeableTitleRow
-              title={item}
-              onIncrement={() => void incrementEpisode(item)}
-              onMarkSeen={() => void markSeen(item)}
-            >
-              <TitleCard
-                name={item.name}
-                posterUrl={item.poster_url}
-                subtitle={subtitleFor(item)}
-                badge={item.has_unread ? 'NEW' : null}
-                onPress={() => openTitle(item)}
-                onLongPress={() => setSheetTitle(item)}
-              />
-            </SwipeableTitleRow>
-          )}
-          ItemSeparatorComponent={Separator}
+          renderItem={renderItem}
+          ItemSeparatorComponent={ListSeparator}
         />
       )}
 

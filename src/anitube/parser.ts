@@ -12,6 +12,11 @@ export function newsIdFromUrl(url: string): string | null {
   return m?.[1] ?? null;
 }
 
+/** A stored title's AniTube news id: the saved one, else read from its URL. */
+export function titleNewsId(title: { news_id: string | null; anitube_url: string }): string | null {
+  return title.news_id || newsIdFromUrl(title.anitube_url);
+}
+
 /** Badge text on list cards ("Озв+Суб", "Озвучення") — not an anime title. */
 export function isPlaceholderTitle(name: string): boolean {
   const trimmed = name.replace(/\s+/g, ' ').trim();
@@ -321,18 +326,7 @@ export function parseCatalogResults(html: string, scrapedAt?: string): CatalogEn
 
 /** Max page from pagination (`… 352`). */
 export function parseMaxListPage(html: string): number {
-  const pages = matchAll(
-    html,
-    /\/anime\/page\/(\d+)\/|"\/anime\/page\/(\d+)\/"|anime\/page\/(\d+)/gi,
-  )
-    .map(Number)
-    .filter((n) => Number.isFinite(n) && n > 0);
-  // matchAll only captures group 1; also scan explicitly
-  const re = /\/anime\/page\/(\d+)\//gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html)) !== null) {
-    pages.push(Number(m[1]));
-  }
+  const pages = matchAll(html, /\/anime\/page\/(\d+)\//gi).map(Number);
   const current = matchFirst(html, /class="navigation"[\s\S]*?<span>(\d+)<\/span>/i);
   if (current) pages.push(Number(current));
   return pages.length ? Math.max(...pages) : 1;

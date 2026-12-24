@@ -1,81 +1,12 @@
-import type {
-  CatalogEntry,
-  CatalogMeta,
-  CatalogRow,
-  CatalogCompletion,
-} from './types';
-import { getDb, withTransaction, type DbExecutor } from './database';
-
-export const CATALOG_ASSET_VERSION_KEY = 'catalog_asset_version';
+import type { CatalogEntry, CatalogMeta, CatalogRow } from './types';
+import { getDb, selectIn, withTransaction, type DbExecutor } from './database';
+import { parseJsonArray } from '../lib/json';
 
 /** Rows written per transaction during bulk import (keeps the write lock short). */
 const UPSERT_CHUNK = 400;
-/** SQLite's default max host parameters is 999; stay well below it. */
-const IN_CHUNK = 500;
-
-let catalogSchemaPromise: Promise<void> | null = null;
-
-/** getDb() already creates these tables; this only guards very old installs, once. */
-export function ensureCatalogSchema(): Promise<void> {
-  if (!catalogSchemaPromise) {
-    catalogSchemaPromise = createCatalogSchema().catch((error) => {
-      catalogSchemaPromise = null;
-      throw error;
-    });
-  }
-  return catalogSchemaPromise;
-}
-
-async function createCatalogSchema(): Promise<void> {
-  const db = await getDb();
-  await db.execAsync(`
-    CREATE TABLE IF NOT EXISTS catalog (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      news_id TEXT,
-      anitube_url TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      poster_url TEXT,
-      year INTEGER,
-      episodes_current INTEGER NOT NULL DEFAULT 0,
-      episodes_total INTEGER,
-      completion TEXT NOT NULL DEFAULT 'unknown',
-      categories_json TEXT NOT NULL DEFAULT '[]',
-      translations_json TEXT NOT NULL DEFAULT '[]',
-      voice_actors_json TEXT NOT NULL DEFAULT '[]',
-      rating REAL,
-      rating_count INTEGER,
-      description TEXT,
-      age_rating TEXT,
-      anime_type TEXT,
-      dub_sub_label TEXT,
-      last_list_note TEXT,
-      scraped_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_catalog_news_id ON catalog(news_id);
-    CREATE INDEX IF NOT EXISTS idx_catalog_completion ON catalog(completion);
-    CREATE TABLE IF NOT EXISTS catalog_meta (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      max_page INTEGER NOT NULL DEFAULT 1,
-      last_incremental_at TEXT,
-      last_full_import_at TEXT,
-      entry_count INTEGER NOT NULL DEFAULT 0,
-      catalog_version TEXT
-    );
-    INSERT OR IGNORE INTO catalog_meta (id, max_page, entry_count) VALUES (1, 1, 0);
-  `);
-}
 
 function stringifyArr(arr: string[]): string {
   return JSON.stringify(arr ?? []);
-}
-
-export function parseJsonArray(raw: string | null | undefined): string[] {
-  try {
-    const parsed = JSON.parse(raw ?? '[]');
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
 }
 
 export function catalogRowToEntry(row: CatalogRow): CatalogEntry {
@@ -116,19 +47,8 @@ export function entryFingerprint(entry: CatalogEntry): string {
 }
 
 export async function getCatalogByUrl(url: string): Promise<CatalogRow | null> {
-  await ensureCatalogSchema();
   const db = await getDb();
   return db.getFirstAsync<CatalogRow>('SELECT * FROM catalog WHERE anitube_url = ?', [url]);
-}
-
-export async function upsertCatalogEntry(entry: CatalogEntry): Promise<{
-  inserted: boolean;
-  changed: boolean;
-}> {
-  await ensureCatalogSchema();
-  const db = await getDb();
-  const existing = await getCatalogByUrl(entry.url);
-  return writeCatalogEntry(db, entry, existing);
 }
 
 async function writeCatalogEntry(
@@ -229,7 +149,6 @@ export async function upsertCatalogEntries(entries: CatalogEntry[]): Promise<{
   // Last occurrence wins; duplicates would otherwise INSERT twice (UNIQUE violation).
   entries = [...new Map(entries.map((e) => [e.url, e])).values()];
 
-  await ensureCatalogSchema();
   // One read for all existing rows instead of a SELECT per entry...
   const existing = await getCatalogRowsByUrls(entries.map((e) => e.url));
 
@@ -250,22 +169,14 @@ export async function upsertCatalogEntries(entries: CatalogEntry[]): Promise<{
 }
 
 async function getCatalogRowsByUrls(urls: string[]): Promise<Map<string, CatalogRow>> {
-  const db = await getDb();
-  const out = new Map<string, CatalogRow>();
-  const unique = [...new Set(urls)];
-  for (let i = 0; i < unique.length; i += IN_CHUNK) {
-    const part = unique.slice(i, i + IN_CHUNK);
-    const rows = await db.getAllAsync<CatalogRow>(
-      `SELECT * FROM catalog WHERE anitube_url IN (${part.map(() => '?').join(',')})`,
-      part,
-    );
-    for (const row of rows) out.set(row.anitube_url, row);
-  }
-  return out;
+  const rows = await selectIn<CatalogRow>(
+    urls,
+    (placeholders) => `SELECT * FROM catalog WHERE anitube_url IN (${placeholders})`,
+  );
+  return new Map(rows.map((row) => [row.anitube_url, row]));
 }
 
 export async function getCatalogMeta(): Promise<CatalogMeta> {
-  await ensureCatalogSchema();
   const db = await getDb();
   const row = await db.getFirstAsync<CatalogMeta>(
     'SELECT max_page, last_incremental_at, last_full_import_at, entry_count, catalog_version FROM catalog_meta WHERE id = 1',
@@ -282,7 +193,6 @@ export async function getCatalogMeta(): Promise<CatalogMeta> {
 }
 
 export async function setCatalogMeta(patch: Partial<CatalogMeta>): Promise<void> {
-  await ensureCatalogSchema();
   const db = await getDb();
   const current = await getCatalogMeta();
   await db.runAsync(
@@ -310,7 +220,6 @@ export async function setCatalogMeta(patch: Partial<CatalogMeta>): Promise<void>
 }
 
 export async function refreshCatalogEntryCount(): Promise<number> {
-  await ensureCatalogSchema();
   const db = await getDb();
   const row = await db.getFirstAsync<{ c: number }>('SELECT COUNT(*) as c FROM catalog');
   const count = row?.c ?? 0;
@@ -318,40 +227,11 @@ export async function refreshCatalogEntryCount(): Promise<number> {
   return count;
 }
 
-export async function listCatalog(options?: {
-  completion?: CatalogCompletion | 'all';
-  limit?: number;
-  offset?: number;
-}): Promise<CatalogRow[]> {
-  await ensureCatalogSchema();
-  const db = await getDb();
-  const limit = options?.limit ?? 5000;
-  const offset = options?.offset ?? 0;
-  if (options?.completion && options.completion !== 'all') {
-    return db.getAllAsync<CatalogRow>(
-      `SELECT * FROM catalog WHERE completion = ? ORDER BY name ASC LIMIT ? OFFSET ?`,
-      [options.completion, limit, offset],
-    );
-  }
-  return db.getAllAsync<CatalogRow>(
-    `SELECT * FROM catalog ORDER BY name ASC LIMIT ? OFFSET ?`,
-    [limit, offset],
-  );
-}
-
 /** Whole catalog, unsorted (skips the ORDER BY name sort when order doesn't matter). */
 export async function listAllCatalogEntries(): Promise<CatalogEntry[]> {
-  await ensureCatalogSchema();
   const db = await getDb();
   const rows = await db.getAllAsync<CatalogRow>('SELECT * FROM catalog');
   return rows.map(catalogRowToEntry);
-}
-
-export async function getCatalogUrls(): Promise<Set<string>> {
-  await ensureCatalogSchema();
-  const db = await getDb();
-  const rows = await db.getAllAsync<{ anitube_url: string }>('SELECT anitube_url FROM catalog');
-  return new Set(rows.map((r) => r.anitube_url));
 }
 
 export async function importCatalogEntries(
