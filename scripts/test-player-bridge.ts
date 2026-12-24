@@ -45,13 +45,27 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
   const marks = [li('3 серія'), li('12 серія '), li('Трейлер')].map((item) => ({
     closest: () => item,
   }));
+  // Progress saved on the account (any device): one bar, on the last episode played.
+  const bar = (label: string, pct: string) => ({
+    closest: () => li(label),
+    getAttribute: (name: string) => (name === 'data-pct' ? pct : null),
+  });
+  const bars: ReturnType<typeof bar>[] = [];
   const posted: string[] = [];
-  const timers: (() => void)[] = [];
+  let timers: (() => void)[] = [];
+  const scrolledTo: number[] = [];
   const listeners: Record<string, (() => void)[]> = {};
   const flushTimers = () => timers.splice(0).forEach((fn) => fn());
+  const windowListeners: Record<string, (() => void)[]> = {};
+  const fireWindow = (type: string) => (windowListeners[type] ?? []).forEach((fn) => fn());
   let observed: (() => void) | null = null;
   const window: Record<string, unknown> = {
     ReactNativeWebView: { postMessage: (m: string) => posted.push(m) },
+    scrollY: 0,
+    scrollTo: (_x: number, y: number) => scrolledTo.push(y),
+    addEventListener: (type: string, listener: () => void) => {
+      (windowListeners[type] ??= []).push(listener);
+    },
   };
   class FakeObserver {
     constructor(callback: () => void) {
@@ -66,11 +80,15 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
     location: { pathname: '/6085-monolog-travnic-3-sezon.html' },
     // Queued like a real timer; flushTimers() runs them.
     setTimeout: (fn: () => void) => timers.push(fn),
+    clearTimeout: () => {
+      timers = [];
+    },
     document: {
       body: {},
       fullscreenElement: null as unknown,
       querySelector: () => ({}),
-      querySelectorAll: () => marks,
+      querySelectorAll: (selector: string) =>
+        selector.includes('ep-progress-bar') ? bars : marks,
       addEventListener: (type: string, listener: () => void) => {
         (listeners[type] ??= []).push(listener);
       },
@@ -95,6 +113,19 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
   assert.equal(JSON.parse(posted.at(-1)!).episode, 13);
   assert.equal(posted.length, 2);
 
+  // Watched on another device: the account's progress bar counts from 85% (the site's
+  // own "watched" mark), on the episode it sits on
+  bars.push(bar('14 серія', '84%'));
+  changed();
+  flushTimers();
+  assert.equal(posted.length, 2, 'not watched yet at 84%');
+  bars[0] = bar('15 серія', '88%');
+  changed();
+  flushTimers();
+  assert.equal(JSON.parse(posted.at(-1)!).episode, 15);
+  assert.equal(posted.length, 3);
+  posted.splice(2);
+
   // Fullscreen in or out (the iframe's video going fullscreen fires this in the page too);
   // Chromium fires the prefixed event as well, so each change is posted once
   const fire = () =>
@@ -109,6 +140,31 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
     { type: 'fullscreen', on: true },
     { type: 'fullscreen', on: false },
   ]);
+
+  // Leaving fullscreen puts the page back where it was (it jumps to the top otherwise)
+  flushTimers(); // the scroll-back after the exit above
+  scrolledTo.length = 0;
+  window.scrollY = 1200;
+  fireWindow('scroll');
+  sandbox.document.fullscreenElement = {};
+  fire();
+  window.scrollY = 0; // the page moving under the fullscreen video is not the user
+  fireWindow('scroll');
+  sandbox.document.fullscreenElement = null;
+  fire();
+  flushTimers();
+  assert.ok(scrolledTo.length > 0, 'scrolled back');
+  assert.ok(scrolledTo.every((y) => y === 1200), 'to where it was before fullscreen');
+
+  // A touch while it scrolls back stops it: the user is scrolling themselves
+  scrolledTo.length = 0;
+  sandbox.document.fullscreenElement = {};
+  fire();
+  sandbox.document.fullscreenElement = null;
+  fire();
+  fireWindow('touchstart');
+  flushTimers();
+  assert.ok(scrolledTo.length <= 1, 'no scrolling back after the touch');
 }
 
 console.log('ok: player bridge');
