@@ -1,0 +1,90 @@
+name: Android build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The runner image ships the Android SDK (ANDROID_HOME is preset).
+      - uses: gradle/actions/setup-gradle@v4
+
+      - run: npm ci
+
+      - name: Typecheck and unit tests
+        run: |
+          npm run typecheck
+          npm test
+
+      # EAS Build adds the update channel from eas.json by itself; a plain Gradle build does not,
+      # and without it the installed app would stop receiving `eas update` releases.
+      - name: Set the EAS Update channel
+        run: |
+          jq '.expo.updates.requestHeaders = {"expo-channel-name": "production"}' app.json > "$RUNNER_TEMP/app.json"
+          mv "$RUNNER_TEMP/app.json" app.json
+
+      - name: Generate the native Android project
+        run: npx expo prebuild --platform android --no-install
+
+      # Release build: the JS bundle is inside the APK, so it runs without a dev server.
+      # Phone ABIs only; x86 is for emulators and roughly doubles the native build.
+      - name: Build release APK
+        working-directory: android
+        run: >-
+          ./gradlew assembleRelease --stacktrace
+          -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+          "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g"
+
+      # Gradle signs with the template's debug key. Re-sign with the fixed key from repo secrets,
+      # so each APK updates the last one. Secrets are unavailable on PRs from forks.
+      - name: Sign APK
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          apk=anitube-personal-release.apk
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)apksigner"
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            keystore="$RUNNER_TEMP/signing.jks"
+            trap 'rm -f "$keystore"' EXIT
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$keystore"
+            "$apksigner" sign --ks "$keystore" --ks-key-alias "$SIGNING_KEY_ALIAS" \
+              --ks-pass env:SIGNING_KEYSTORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD "$apk"
+          else
+            echo "::warning::SIGNING_KEYSTORE_BASE64 is not set; the APK has a debug key and will not install over the existing app."
+          fi
+          "$apksigner" verify --print-certs "$apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: anitube-personal-release
+          path: anitube-personal-release.apk
+          if-no-files-found: error
