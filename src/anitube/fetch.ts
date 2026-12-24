@@ -1,6 +1,7 @@
 import { createHold } from '../lib/hold';
 import { createThrottledFetcher } from '../net/throttledFetch';
 import { SITE_ORIGIN, USER_AGENT } from './constants';
+import { parseMyListResponse, type MyListResult } from './myLists';
 import {
   animeListPageUrl,
   normalizeAnimeUrl,
@@ -40,6 +41,26 @@ const anitubeFetch = createThrottledFetcher({
 async function fetchText(url: string): Promise<string> {
   const response = await anitubeFetch(url);
   return response.text();
+}
+
+/**
+ * Put a title into one of the user's AniTube lists, the way the site's own
+ * list button does. Uses the AniTube login from the in-app browser: on Android
+ * the app's requests share its cookies.
+ */
+export async function postMyListStatus(newsId: string, statusId: string): Promise<MyListResult> {
+  const response = await anitubeFetch(`${SITE_ORIGIN}/mylists/`, {
+    method: 'POST',
+    body: `news_id=${encodeURIComponent(newsId)}&status_id=${encodeURIComponent(statusId)}`,
+    headers: {
+      Accept: 'application/json, text/javascript, */*; q=0.01',
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'X-Requested-With': 'XMLHttpRequest',
+      Origin: SITE_ORIGIN,
+      Referer: `${SITE_ORIGIN}/`,
+    },
+  });
+  return parseMyListResponse(await response.text());
 }
 
 export async function fetchAnimeMetadata(url: string): Promise<ParsedAnime> {

@@ -17,6 +17,7 @@ import {
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
 import { notifyUpdates, scheduleAiringReminders } from './notifications';
+import { queueTitleForSite, syncToSite } from './siteSync';
 
 /** Lists whose titles we poll for new episodes. */
 const ACTIVE_STATUSES = new Set<TitleStatus>(['watching', 'planned', 'ongoing', 'on_hold']);
@@ -32,10 +33,15 @@ export async function addTitleByUrl(
   options?: { status?: TitleStatus },
 ): Promise<TitleRow> {
   const parsed = await fetchAnimeMetadata(url);
-  const title = await upsertTitleFromParsed(parsed);
+  let title = await upsertTitleFromParsed(parsed);
   if (options?.status) {
-    await setTitleStatus(title.id, options.status);
-    return { ...title, status: options.status };
+    if (options.status !== title.status) {
+      await setTitleStatus(title.id, options.status);
+      title = { ...title, status: options.status };
+    }
+    // The user picked the list: put it in the same list on AniTube. Without a pick
+    // the status is the app's guess (a finished series lands in «Переглянуто»).
+    await queueTitleForSite(title.id);
   }
   return title;
 }
@@ -88,6 +94,8 @@ export async function checkAllTitlesForUpdates(options?: {
     try {
       // Running, count not known yet (the AniHub schedule is read first).
       emitProgress({ done: 0, total: 0 });
+      // List changes still waiting for AniTube go out alongside the scan.
+      void syncToSite().catch(() => undefined);
       const all = await listTitles('all');
       // Notify mainly for active lists (watching / planned / legacy ongoing)
       let titles = all.filter((t) => ACTIVE_STATUSES.has(t.status));
@@ -189,6 +197,13 @@ export async function checkAllTitlesForUpdates(options?: {
         } catch {
           // optional — never fail the update scan
         }
+      }
+
+      // Changes queued during the scan (sync shares the same request queue).
+      try {
+        await syncToSite();
+      } catch {
+        // Retried on the next scan; must not fail the update check.
       }
 
       return result;

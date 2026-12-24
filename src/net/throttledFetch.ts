@@ -17,6 +17,14 @@ export type ThrottledFetcherOptions = {
   waitBeforeRequest?: () => Promise<void>;
 };
 
+/** Per-request options; GET without a body by default. */
+export type ThrottledRequest = {
+  method?: 'GET' | 'POST';
+  body?: string;
+  /** Merged over the fetcher's default headers. */
+  headers?: Record<string, string>;
+};
+
 const MAX_RETRY_AFTER_MS = 30_000;
 const MAX_EXP_BACKOFF_MS = 12_000;
 
@@ -62,11 +70,20 @@ export function createThrottledFetcher(options: ThrottledFetcherOptions) {
     return next;
   }
 
-  async function attempt(url: string, headers: Record<string, string>): Promise<Response> {
+  async function attempt(
+    url: string,
+    headers: Record<string, string>,
+    request: ThrottledRequest,
+  ): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      return await fetch(url, { headers, signal: controller.signal });
+      return await fetch(url, {
+        method: request.method ?? 'GET',
+        body: request.body,
+        headers,
+        signal: controller.signal,
+      });
     } catch (error) {
       if (controller.signal.aborted) throw new Error(`timeout after ${timeoutMs}ms for ${url}`);
       throw error;
@@ -78,16 +95,16 @@ export function createThrottledFetcher(options: ThrottledFetcherOptions) {
   /** Resolves with an OK response or throws `HTTP <status> for <url>`. */
   return async function throttledFetch(
     url: string,
-    extraHeaders?: Record<string, string>,
+    request: ThrottledRequest = {},
   ): Promise<Response> {
-    const headers = { ...options.headers, ...extraHeaders };
+    const headers = { ...options.headers, ...request.headers };
     let lastError: unknown = null;
 
     for (let i = 0; i <= maxRetries; i++) {
       await waitForSlot();
       let response: Response;
       try {
-        response = await attempt(url, headers);
+        response = await attempt(url, headers, request);
       } catch (error) {
         // Network failure / timeout: retry once only, so an offline device
         // fails fast instead of backing off on every title.

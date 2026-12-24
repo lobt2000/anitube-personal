@@ -8,7 +8,7 @@ import {
   View,
   Alert,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { getCatalogMeta } from '../db/catalog';
 import { getSetting } from '../db/database';
 import {
@@ -19,7 +19,21 @@ import { exportBackup, importBackup } from '../services/backup';
 import { syncCatalogIncremental } from '../services/catalogSync';
 import { useListImport } from '../hooks/useListImport';
 import { success } from '../services/haptics';
+import { getSiteSyncState, syncToSite, type SiteSyncState } from '../services/siteSync';
 import { colors, spacing } from '../theme';
+
+function siteSyncLabel(state: SiteSyncState): string {
+  if (state.pending === 0) return 'Зміни списків з додатка вже на AniTube.';
+  const waiting = `Чекають надсилання: ${state.pending}.`;
+  if (state.lastError && /авториз/i.test(state.lastError)) {
+    return `${waiting} Увійдіть на AniTube кнопкою вище.`;
+  }
+  if (state.lastError) {
+    const short = state.lastError.length > 80 ? `${state.lastError.slice(0, 80)}…` : state.lastError;
+    return `${waiting} Остання помилка: ${short}`;
+  }
+  return `${waiting} Надішлються під час наступної перевірки.`;
+}
 
 export function AccountScreen() {
   const {
@@ -42,6 +56,31 @@ export function AccountScreen() {
   useEffect(() => {
     usernameRef.current = username;
   }, [username]);
+
+  const [siteSync, setSiteSync] = useState<SiteSyncState | null>(null);
+  const [siteSyncBusy, setSiteSyncBusy] = useState(false);
+
+  const refreshSiteSync = useCallback(async () => {
+    setSiteSync(await getSiteSyncState());
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshSiteSync().catch(() => undefined);
+    }, [refreshSiteSync]),
+  );
+
+  const sendSiteSyncNow = async () => {
+    setSiteSyncBusy(true);
+    try {
+      await syncToSite();
+    } catch {
+      // The state line below shows what is still waiting and why.
+    } finally {
+      await refreshSiteSync().catch(() => undefined);
+      setSiteSyncBusy(false);
+    }
+  };
 
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [catalogInfo, setCatalogInfo] = useState<string | null>(null);
@@ -190,6 +229,27 @@ export function AccountScreen() {
       {imported > 0 ? <Text style={styles.status}>У БД додано/оновлено: {imported}</Text> : null}
       {phase === 'importing' ? (
         <ActivityIndicator color={colors.accent} style={{ marginVertical: spacing.sm }} />
+      ) : null}
+
+      {siteSync ? (
+        <>
+          <Text style={[styles.label, { marginTop: spacing.md }]}>Синхронізація з AniTube</Text>
+          <Text style={styles.debug}>{siteSyncLabel(siteSync)}</Text>
+          {siteSync.pending > 0 ? (
+            <View style={styles.row}>
+              <Pressable
+                style={[styles.button, styles.secondary, siteSyncBusy && styles.disabled]}
+                disabled={siteSyncBusy}
+                onPress={() => void sendSiteSyncNow()}
+                accessibilityRole="button"
+              >
+                <Text style={styles.buttonText}>
+                  {siteSyncBusy ? 'Надсилаю…' : 'Надіслати зараз'}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </>
       ) : null}
 
       <Text style={[styles.label, { marginTop: spacing.md }]}>Каталог AniTube (для рекомендацій)</Text>

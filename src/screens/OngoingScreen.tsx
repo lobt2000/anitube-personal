@@ -30,7 +30,6 @@ import {
   markTitleSeen,
   setNotifyMuted,
   setSetting,
-  setTitleStatus,
   setWatchedEpisode,
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
@@ -39,6 +38,7 @@ import { createPendingDeletes } from '../lib/pendingDeletes';
 import { formatCheckedAgo } from '../lib/relativeTime';
 import { openWatch } from '../navigation/watch';
 import { selection, tapLight } from '../services/haptics';
+import { changeTitleStatus } from '../services/siteSync';
 import {
   checkAllTitlesForUpdates,
   subscribeUpdateProgress,
@@ -527,7 +527,7 @@ export function OngoingScreen() {
         onSetStatus={(status) => {
           if (status !== sheetTitle?.status) selection();
           void updateSheet(async (t) => {
-            await setTitleStatus(t.id, status);
+            await changeTitleStatus(t.id, status);
             return { status };
           });
         }}

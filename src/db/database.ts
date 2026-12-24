@@ -1,6 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import { isPlaceholderTitle } from '../anitube/parser';
 import { orderByFor, type ListSort } from '../lib/listSort';
+import { SITE_SYNC_DDL } from './siteSyncQueue';
 import type {
   HistoryEvent,
   HistoryRow,
@@ -129,6 +130,7 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
           fetched_at TEXT NOT NULL
         );
       `);
+      await db.execAsync(SITE_SYNC_DDL);
       // migrate older installs: add any missing titles columns
       const cols = new Set(
         (await db.getAllAsync<{ name: string }>('PRAGMA table_info(titles)')).map((c) => c.name),
