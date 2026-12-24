@@ -45,8 +45,9 @@ yarn-error.*
 # local git worktrees
 .worktrees/
 
-# catalog crawl checkpoint (resume state)
-/data/crawl-checkpoint.json
+# AniTube's data: local use only, never published (README, AniTube's terms)
+/data/
+/assets/catalog.jsonl
 
 # Release builds: attach to GitHub Releases instead of committing
 *.apk

@@ -86,18 +86,24 @@ otherwise the APK will not install over the existing app. Download it with
 
 ## Catalog + LLM wiki
 
-Full AniTube listing dump for recommendations (Переглядаю / Переглянуто) and an LLM-readable wiki:
+«Для вас» scores a local copy of AniTube's catalog against your lists. In the app:
 
-```bash
-npm run catalog:crawl          # full /anime/ crawl (~350 pages)
-npm run catalog:resume         # resume after interrupt
-```
+- **Акаунт → Оновити каталог** reads the first catalog pages until nothing new turns up (40 pages at most).
+- **Експорт wiki** writes the local catalog as Markdown under the app documents dir.
 
-Outputs:
-- `data/catalog.jsonl` / `assets/catalog.jsonl` — app import
-- `data/wiki/` — Markdown facets (`_index.md`, `by-category/`, `by-translation/`, `by-status/`)
+The catalog itself is not in this repository. If you have your own `assets/catalog.jsonl` (git-ignored),
+local builds bundle it; without it the app starts with an empty catalog and fills it from the first pages.
 
-In the app: **Акаунт → Оновити каталог** (incremental page sync) and **Експорт wiki** (writes Markdown under the app documents dir). **Для вас** scores the catalog against watching/completed taste; «Схоже аніме» remains an optional boost.
+## AniTube's terms
+
+AniTube's admins allow this app on these conditions. Keep them when changing the code
+(`src/anitube/constants.ts`, checked by `scripts/test-site-terms.ts`):
+
+- **Own User-Agent:** `AniTubePersonal/1.0 (Android; +https://github.com/lobt2000/anitube-personal)`, never a browser's.
+  The in-app WebView keeps its real User-Agent and adds this signature.
+- **Limits:** at most one request per 2 seconds; background check at most every 30 minutes.
+- **No full catalog crawl:** only gradual updates of the first pages.
+- **No site data in the repository:** no catalog dump, no generated wiki.
 
 ## Notes
 

@@ -13,7 +13,7 @@ const BUNDLED_VERSION_SETTING = 'bundled_catalog_version';
 /** The bundled assets/catalog.jsonl, or null when the build has none. */
 function bundledCatalogAsset(): Asset | null {
   try {
-    // Optional until PC crawl fills assets/catalog.jsonl
+    // Git-ignored (AniTube's terms), so GitHub builds and fresh clones have none.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     return Asset.fromModule(require('../../assets/catalog.jsonl'));
   } catch {
@@ -58,7 +58,7 @@ export async function ensureBundledCatalogImported(): Promise<{
     return {
       imported: false,
       count: meta.entry_count,
-      reason: 'Немає assets/catalog.jsonl — запустіть node scripts/crawl-catalog.mjs',
+      reason: 'У збірці немає каталогу — натисніть «Оновити каталог»',
     };
   }
 

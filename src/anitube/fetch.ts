@@ -1,6 +1,6 @@
 import { createHold } from '../lib/hold';
 import { createThrottledFetcher } from '../net/throttledFetch';
-import { SITE_ORIGIN, USER_AGENT } from './constants';
+import { MIN_REQUEST_GAP_MS, SITE_ORIGIN, USER_AGENT } from './constants';
 import { hasNextListPage, listPageUrl } from './lists';
 import { parseMyListResponse, type MyListResult } from './myLists';
 import {
@@ -27,10 +27,10 @@ export function holdSiteRequests(): () => void {
 /**
  * Shared across the app. AniTube's Cloudflare rule blocks the whole IP for 10 s
  * (HTTP 429, error 1015) after about 12 requests in 10 s, player page included.
- * A 1.5 s gap stays well under it and leaves room for the WebView's own requests.
+ * The 2 s gap AniTube asked for stays well under it.
  */
 const anitubeFetch = createThrottledFetcher({
-  minGapMs: 1500,
+  minGapMs: MIN_REQUEST_GAP_MS,
   waitBeforeRequest: playerHold.whenFree,
   headers: {
     'User-Agent': USER_AGENT,

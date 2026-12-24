@@ -201,7 +201,8 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
         <WebView
           ref={webRef}
           source={{ uri: url }}
-          userAgent={USER_AGENT}
+          // The real WebView's User-Agent plus the app's signature.
+          applicationNameForUserAgent={USER_AGENT}
           onLoadStart={() => setLoadError(null)}
           onLoadEnd={() => setLoading(false)}
           onError={(event) => {

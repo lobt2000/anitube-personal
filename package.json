@@ -45,8 +45,6 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "build:apk": "scripts\\build-apk.bat",
-    "catalog:crawl": "node scripts/crawl-catalog.mjs",
-    "catalog:resume": "node scripts/crawl-catalog.mjs --resume",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
     "test": "node --no-warnings --import ./scripts/ts-resolve.mjs --test scripts/test-*.ts"

@@ -17,7 +17,8 @@ import {
   normalizeUsername,
   usernameFromUrl,
 } from '../anitube/lists';
-import { SITE_ORIGIN, USER_AGENT } from '../anitube/constants';
+import { MIN_REQUEST_GAP_MS, SITE_ORIGIN, USER_AGENT } from '../anitube/constants';
+import { holdSiteRequests } from '../anitube/fetch';
 import { getUsername, saveUsername, upsertFromListItem } from '../db/database';
 import type { SearchResult } from '../db/types';
 import { colors, spacing } from '../theme';
@@ -55,6 +56,10 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
   useEffect(() => {
     usernameRef.current = username;
   }, [username]);
+
+  // The import loads AniTube pages itself: the update scan waits, so together they
+  // stay within one request per 2 s.
+  useEffect(() => (phase === 'importing' ? holdSiteRequests() : undefined), [phase]);
 
   const onFinishedRef = useRef(options?.onFinished);
 
@@ -321,7 +326,8 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
         key={`wv-${webKey}`}
         ref={webRef}
         source={{ uri: webUri }}
-        userAgent={USER_AGENT}
+        // The real WebView's User-Agent plus the app's signature.
+        applicationNameForUserAgent={USER_AGENT}
         sharedCookiesEnabled
         thirdPartyCookiesEnabled
         javaScriptEnabled
@@ -329,7 +335,8 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
         onLoadEnd={() => {
           setTimeout(() => {
             webRef.current?.injectJavaScript(SCRAPE_JS);
-          }, 1100);
+            // The scrape opens the next page, so this is also the gap between pages.
+          }, MIN_REQUEST_GAP_MS);
         }}
         onMessage={(e) => {
           void onMessage(e);
