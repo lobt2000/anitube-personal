@@ -1,3 +1,4 @@
+import { createHold } from '../lib/hold';
 import { createThrottledFetcher } from '../net/throttledFetch';
 import { SITE_ORIGIN, USER_AGENT } from './constants';
 import {
@@ -10,9 +11,25 @@ import {
 } from './parser';
 import type { CatalogEntry, ParsedAnime, SearchResult } from '../db/types';
 
-/** Shared across the app: AniTube rate-limits aggressive scraping (HTTP 429). */
+/** While held (the player is open), app requests to AniTube wait. */
+const playerHold = createHold();
+
+/**
+ * Pause the app's own AniTube requests (update scan, catalog sync) so the
+ * player gets the whole rate-limit budget. Returns the release function.
+ */
+export function holdSiteRequests(): () => void {
+  return playerHold.acquire();
+}
+
+/**
+ * Shared across the app. AniTube's Cloudflare rule blocks the whole IP for 10 s
+ * (HTTP 429, error 1015) after about 12 requests in 10 s, player page included.
+ * A 1.5 s gap stays well under it and leaves room for the WebView's own requests.
+ */
 const anitubeFetch = createThrottledFetcher({
-  minGapMs: 700,
+  minGapMs: 1500,
+  waitBeforeRequest: playerHold.whenFree,
   headers: {
     'User-Agent': USER_AGENT,
     Accept: 'text/html,application/xhtml+xml',

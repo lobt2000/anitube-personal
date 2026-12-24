@@ -13,6 +13,8 @@ export type ThrottledFetcherOptions = {
   timeoutMs?: number;
   /** Default headers merged into every request. */
   headers?: Record<string, string>;
+  /** Awaited before each request starts; requests queued behind it wait too. */
+  waitBeforeRequest?: () => Promise<void>;
 };
 
 const MAX_RETRY_AFTER_MS = 30_000;
@@ -49,6 +51,7 @@ export function createThrottledFetcher(options: ThrottledFetcherOptions) {
   /** Queue behind previous requests so the gap holds across concurrent callers. */
   function waitForSlot(): Promise<void> {
     const run = async () => {
+      await options.waitBeforeRequest?.();
       const now = Date.now();
       const waitMs = Math.max(0, backoffUntil - now, lastRequestAt + options.minGapMs - now);
       if (waitMs > 0) await sleep(waitMs);

@@ -43,6 +43,37 @@ export async function addTitleByUrl(
 let inFlight: Promise<UpdateResult> | null = null;
 let wantNotify = false;
 
+/** Titles checked so far in the running scan. */
+export type UpdateProgress = { done: number; total: number };
+
+let progress: UpdateProgress | null = null;
+const progressListeners = new Set<(progress: UpdateProgress | null) => void>();
+
+function emitProgress(next: UpdateProgress | null): void {
+  progress = next;
+  for (const listener of progressListeners) {
+    try {
+      listener(next);
+    } catch {
+      // A screen's listener must not break the scan.
+    }
+  }
+}
+
+/**
+ * Follow the scan, whoever started it (app launch, pull-to-refresh, background).
+ * The listener gets the current state right away, then null when the scan ends.
+ */
+export function subscribeUpdateProgress(
+  listener: (progress: UpdateProgress | null) => void,
+): () => void {
+  progressListeners.add(listener);
+  listener(progress);
+  return () => {
+    progressListeners.delete(listener);
+  };
+}
+
 export async function checkAllTitlesForUpdates(options?: {
   notify?: boolean;
   concurrency?: number;
@@ -55,6 +86,8 @@ export async function checkAllTitlesForUpdates(options?: {
 
   inFlight = (async () => {
     try {
+      // Running, count not known yet (the AniHub schedule is read first).
+      emitProgress({ done: 0, total: 0 });
       const all = await listTitles('all');
       // Notify mainly for active lists (watching / planned / legacy ongoing)
       let titles = all.filter((t) => ACTIVE_STATUSES.has(t.status));
@@ -70,6 +103,7 @@ export async function checkAllTitlesForUpdates(options?: {
       }
 
       const result: UpdateResult = { checked: 0, updated: [], errors: [] };
+      emitProgress({ done: 0, total: titles.length });
 
       let index = 0;
       async function worker() {
@@ -104,6 +138,7 @@ export async function checkAllTitlesForUpdates(options?: {
               message: error instanceof Error ? error.message : String(error),
             });
           }
+          emitProgress({ done: result.checked + result.errors.length, total: titles.length });
         }
       }
 
@@ -160,6 +195,7 @@ export async function checkAllTitlesForUpdates(options?: {
     } finally {
       inFlight = null;
       wantNotify = false;
+      emitProgress(null);
     }
   })();
 

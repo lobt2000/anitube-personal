@@ -39,7 +39,12 @@ import { createPendingDeletes } from '../lib/pendingDeletes';
 import { formatCheckedAgo } from '../lib/relativeTime';
 import { openWatch } from '../navigation/watch';
 import { selection, tapLight } from '../services/haptics';
-import { checkAllTitlesForUpdates, type UpdateResult } from '../services/updater';
+import {
+  checkAllTitlesForUpdates,
+  subscribeUpdateProgress,
+  type UpdateProgress,
+  type UpdateResult,
+} from '../services/updater';
 import { colors, spacing } from '../theme';
 
 function formatCheckError(message: string): string {
@@ -102,8 +107,17 @@ function subtitleFor(item: TitleRow): string {
   );
 }
 
+function scanLabel(scan: UpdateProgress): string {
+  return scan.total > 0
+    ? `Перевіряю оновлення… ${scan.done} з ${scan.total}`
+    : 'Перевіряю оновлення…';
+}
+
 /** How long a delete can be undone; the toast is visible for the same time. */
 const UNDO_DELAY_MS = 5000;
+
+/** The pull-to-refresh spinner only acknowledges the pull; progress shows as text. */
+const REFRESH_SPINNER_MS = 600;
 
 /** Heal legacy placeholder names once per app session, not on every list load. */
 let healOnce: Promise<unknown> | null = null;
@@ -148,6 +162,7 @@ export function OngoingScreen() {
   const [sortOpen, setSortOpen] = useState(false);
   const [totalCount, setTotalCount] = useState(0);
   const [checkedAgo, setCheckedAgo] = useState<string | null>(null);
+  const [scan, setScan] = useState<UpdateProgress | null>(null);
   const navigation = useNavigation();
 
   // Latest filter and sort for reloads that finish late (pull-to-refresh can take a while).
@@ -192,6 +207,16 @@ export function OngoingScreen() {
   useEffect(() => {
     loadRef.current = load;
   }, [load]);
+
+  // Any scan (app launch, pull, background) shows its progress; when it ends, NEW badges appear.
+  useEffect(() => {
+    let running = false;
+    return subscribeUpdateProgress((next) => {
+      setScan(next);
+      if (running && !next) void loadRef.current().catch(() => undefined);
+      running = next != null;
+    });
+  }, []);
 
   const unhide = useCallback((id: number) => {
     setRemovedIds((ids) => new Set([...ids].filter((other) => other !== id)));
@@ -272,9 +297,17 @@ export function OngoingScreen() {
   const onRefresh = async () => {
     setRefreshing(true);
     setErrors([]);
-    setStatusText('Перевіряю оновлення…');
+    setStatusText(null);
+    // Joins a scan already running (e.g. the one started at app launch).
+    const scanDone = checkAllTitlesForUpdates({ notify: false });
+    // A scan can take minutes; the line under the search box counts it instead of the spinner.
+    await Promise.race([
+      scanDone.catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, REFRESH_SPINNER_MS)),
+    ]);
+    setRefreshing(false);
     try {
-      const result = await checkAllTitlesForUpdates({ notify: false });
+      const result = await scanDone;
       await load();
       const total = result.checked + result.errors.length;
       if (result.updated.length && result.errors.length) {
@@ -289,8 +322,6 @@ export function OngoingScreen() {
       setErrors(result.errors);
     } catch (error) {
       setStatusText(error instanceof Error ? error.message : 'Помилка оновлення');
-    } finally {
-      setRefreshing(false);
     }
   };
 
@@ -414,7 +445,11 @@ export function OngoingScreen() {
         style={styles.search}
       />
 
-      {checkedAgo ? <Text style={styles.checkedAgo}>{checkedAgo}</Text> : null}
+      {scan ? (
+        <Text style={[styles.checkedAgo, styles.scanning]}>{scanLabel(scan)}</Text>
+      ) : checkedAgo ? (
+        <Text style={styles.checkedAgo}>{checkedAgo}</Text>
+      ) : null}
 
       {loading ? (
         <SkeletonList />
@@ -429,6 +464,9 @@ export function OngoingScreen() {
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={colors.accent}
+              // Android ignores tintColor; without these the spinner is a bare white disc.
+              colors={[colors.accent]}
+              progressBackgroundColor={colors.surface}
             />
           }
           ListEmptyComponent={
@@ -571,6 +609,9 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     fontSize: 12,
     marginBottom: spacing.sm,
+  },
+  scanning: {
+    color: colors.accent,
   },
   listHeader: {
     marginBottom: spacing.sm,
