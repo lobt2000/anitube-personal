@@ -1,5 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import { isPlaceholderTitle } from '../anitube/parser';
+import { parseJsonArray } from '../lib/json';
 import { orderByFor, type ListSort } from '../lib/listSort';
 import { SITE_SYNC_DDL } from './siteSyncQueue';
 import type {
@@ -166,33 +167,93 @@ export async function withTransaction(task: (tx: DbExecutor) => Promise<void>): 
   });
 }
 
-function normalizeStatus(status?: TitleStatus | null): TitleStatus {
-  if (status === 'ongoing') return 'watching';
-  if (status === 'finished') return 'completed';
-  return status ?? 'watching';
+/** SQLite's default max host parameters is 999; stay well below it. */
+const IN_CHUNK = 500;
+
+/**
+ * Rows matching any of `values` (deduped), queried in chunks under SQLite's
+ * parameter limit. `sql` gets the "?,?,…" list for its IN (…).
+ */
+export async function selectIn<T>(
+  values: readonly (string | number)[],
+  sql: (placeholders: string) => string,
+): Promise<T[]> {
+  const unique = [...new Set(values)];
+  if (!unique.length) return [];
+  const db = await getDb();
+  const rows: T[] = [];
+  for (let i = 0; i < unique.length; i += IN_CHUNK) {
+    const part = unique.slice(i, i + IN_CHUNK);
+    rows.push(...(await db.getAllAsync<T>(sql(part.map(() => '?').join(',')), part)));
+  }
+  return rows;
 }
 
-/** Keep imported list status; only auto-complete unfinished watching titles. */
+/**
+ * Keep the list the user chose; only an unfinished «watching» title moves to
+ * «completed» once every episode is out. (getDb() and parseBackup() rewrite the
+ * legacy 'ongoing' / 'finished' values, so they never reach this.)
+ */
 function preserveStatusOnUpdate(
   current: number,
   total: number | null,
   previous?: TitleStatus,
 ): TitleStatus {
-  const prev = normalizeStatus(previous);
-  if (prev === 'dropped' || prev === 'planned' || prev === 'on_hold' || prev === 'completed') {
-    return prev;
-  }
+  const prev = previous ?? 'watching';
+  if (prev !== 'watching') return prev;
   if (total != null && total > 0 && current >= total) return 'completed';
   return 'watching';
+}
+
+function getTitleByUrl(db: DbExecutor, url: string): Promise<TitleRow | null> {
+  return db.getFirstAsync<TitleRow>('SELECT * FROM titles WHERE anitube_url = ?', [url]);
+}
+
+/** Insert a title; the episodes already out count as notified and seen. */
+async function insertTitle(
+  db: DbExecutor,
+  title: {
+    url: string;
+    newsId: string | null;
+    name: string;
+    posterUrl: string | null;
+    genresJson: string;
+    episodesCurrent: number;
+    episodesTotal: number | null;
+    status: TitleStatus;
+    favorite: boolean;
+  },
+): Promise<TitleRow> {
+  const now = new Date().toISOString();
+  const result = await db.runAsync(
+    `INSERT INTO titles (
+      anitube_url, news_id, name, poster_url, genres_json,
+      episodes_current, episodes_total, last_checked_at,
+      last_notified_episodes, last_seen_episodes, status, is_favorite, has_unread, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+    [
+      title.url,
+      title.newsId,
+      title.name,
+      title.posterUrl,
+      title.genresJson,
+      title.episodesCurrent,
+      title.episodesTotal,
+      now,
+      title.episodesCurrent,
+      title.episodesCurrent,
+      title.status,
+      title.favorite ? 1 : 0,
+      now,
+    ],
+  );
+  return (await getTitleById(Number(result.lastInsertRowId)))!;
 }
 
 export async function upsertTitleFromParsed(parsed: ParsedAnime): Promise<TitleRow> {
   const db = await getDb();
   const now = new Date().toISOString();
-  const existing = await db.getFirstAsync<TitleRow>(
-    'SELECT * FROM titles WHERE anitube_url = ?',
-    [parsed.url],
-  );
+  const existing = await getTitleByUrl(db, parsed.url);
 
   const status = preserveStatusOnUpdate(
     parsed.episodesCurrent,
@@ -223,30 +284,19 @@ export async function upsertTitleFromParsed(parsed: ParsedAnime): Promise<TitleR
     return (await getTitleById(existing.id))!;
   }
 
-  const result = await db.runAsync(
-    `INSERT INTO titles (
-      anitube_url, news_id, name, poster_url, genres_json,
-      episodes_current, episodes_total, last_checked_at,
-      last_notified_episodes, last_seen_episodes, status, is_favorite, has_unread, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)`,
-    [
-      parsed.url,
-      parsed.newsId,
-      parsed.name,
-      parsed.posterUrl,
-      genresJson,
-      parsed.episodesCurrent,
-      parsed.episodesTotal,
-      now,
-      parsed.episodesCurrent,
-      parsed.episodesCurrent,
-      status,
-      now,
-    ],
-  );
-  const id = Number(result.lastInsertRowId);
-  await replaceSimilar(id, parsed.similar);
-  return (await getTitleById(id))!;
+  const title = await insertTitle(db, {
+    url: parsed.url,
+    newsId: parsed.newsId,
+    name: parsed.name,
+    posterUrl: parsed.posterUrl,
+    genresJson,
+    episodesCurrent: parsed.episodesCurrent,
+    episodesTotal: parsed.episodesTotal,
+    status,
+    favorite: false,
+  });
+  await replaceSimilar(title.id, parsed.similar);
+  return title;
 }
 
 /** Replace a title's cached «Схоже аніме» rows atomically (one transaction). */
@@ -276,32 +326,21 @@ export async function listTitles(
   sort?: ListSort,
 ): Promise<TitleRow[]> {
   const db = await getDb();
-  // 'new_first' is the default: each list keeps its own built-in order.
-  const custom = sort && sort !== 'new_first' ? orderByFor(sort) : null;
-  if (!status || status === 'all') {
-    return db.getAllAsync<TitleRow>(
-      `SELECT * FROM titles ORDER BY ${custom ?? 'has_unread DESC, datetime(last_checked_at) DESC, name ASC'}`,
-    );
-  }
+  let where = '';
+  let params: string[] = [];
+  // 'new_first' is the default sort: then each list keeps its own built-in order.
+  let order = orderByFor('new_first');
   if (status === 'favorites') {
-    return db.getAllAsync<TitleRow>(
-      `SELECT * FROM titles WHERE is_favorite = 1 ORDER BY ${custom ?? 'name ASC'}`,
-    );
+    where = 'WHERE is_favorite = 1';
+    order = 'name ASC';
+  } else if (status && status !== 'all') {
+    where = 'WHERE status = ?';
+    params = [status];
+    if (status === 'watching') order = 'has_unread DESC, name ASC';
+    else if (status === 'completed') order = 'name ASC';
   }
-  if (status === 'watching' || status === 'ongoing') {
-    return db.getAllAsync<TitleRow>(
-      `SELECT * FROM titles WHERE status IN ('watching','ongoing') ORDER BY ${custom ?? 'has_unread DESC, name ASC'}`,
-    );
-  }
-  if (status === 'completed' || status === 'finished') {
-    return db.getAllAsync<TitleRow>(
-      `SELECT * FROM titles WHERE status IN ('completed','finished') ORDER BY ${custom ?? 'name ASC'}`,
-    );
-  }
-  return db.getAllAsync<TitleRow>(
-    `SELECT * FROM titles WHERE status = ? ORDER BY ${custom ?? 'has_unread DESC, datetime(last_checked_at) DESC, name ASC'}`,
-    [status],
-  );
+  if (sort && sort !== 'new_first') order = orderByFor(sort);
+  return db.getAllAsync<TitleRow>(`SELECT * FROM titles ${where} ORDER BY ${order}`, params);
 }
 
 export async function countTitles(): Promise<number> {
@@ -343,11 +382,8 @@ export async function upsertFromListItem(
   favorite = false,
 ): Promise<TitleRow> {
   const db = await getDb();
-  const now = new Date().toISOString();
-  const existing = await db.getFirstAsync<TitleRow>(
-    'SELECT * FROM titles WHERE anitube_url = ?',
-    [item.url],
-  );
+  const existing = await getTitleByUrl(db, item.url);
+  // Looser than newsIdFromUrl (no ".html" needed): list scraping can yield such URLs.
   const newsId = item.url.match(/\/(\d+)-/)?.[1] ?? null;
   let name = item.name;
   if (isPlaceholderTitle(name)) {
@@ -387,36 +423,24 @@ export async function upsertFromListItem(
         favorite ? 1 : 0,
         status,
         favorite ? 1 : 0,
-        now,
+        new Date().toISOString(),
         existing.id,
       ],
     );
     return (await getTitleById(existing.id))!;
   }
 
-  const result = await db.runAsync(
-    `INSERT INTO titles (
-      anitube_url, news_id, name, poster_url, genres_json,
-      episodes_current, episodes_total, last_checked_at,
-      last_notified_episodes, last_seen_episodes, status, is_favorite, has_unread, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-    [
-      item.url,
-      newsId,
-      name,
-      item.posterUrl,
-      genresJson,
-      episodesCurrent,
-      episodesTotal,
-      now,
-      episodesCurrent,
-      episodesCurrent,
-      status,
-      favorite ? 1 : 0,
-      now,
-    ],
-  );
-  return (await getTitleById(Number(result.lastInsertRowId)))!;
+  return insertTitle(db, {
+    url: item.url,
+    newsId,
+    name,
+    posterUrl: item.posterUrl,
+    genresJson,
+    episodesCurrent,
+    episodesTotal,
+    status,
+    favorite,
+  });
 }
 
 export async function setSetting(key: string, value: string): Promise<void> {
@@ -435,6 +459,17 @@ export async function getSetting(key: string): Promise<string | null> {
     [key],
   );
   return row?.value ?? null;
+}
+
+const USERNAME_SETTING = 'anitube_username';
+
+/** The AniTube nick saved in Акаунт, as typed (null before the first save). */
+export function getUsername(): Promise<string | null> {
+  return getSetting(USERNAME_SETTING);
+}
+
+export function saveUsername(nick: string): Promise<void> {
+  return setSetting(USERNAME_SETTING, nick);
 }
 
 /** ISO time of the last scan that checked at least one title (null before the first). */
@@ -464,38 +499,43 @@ export async function deleteTitle(id: number): Promise<void> {
 
 export async function markTitleSeen(id: number): Promise<void> {
   const db = await getDb();
-  const title = await getTitleById(id);
-  if (!title) return;
   await db.runAsync(
-    `UPDATE titles SET has_unread = 0, last_seen_episodes = ? WHERE id = ?`,
-    [title.episodes_current, id],
+    'UPDATE titles SET has_unread = 0, last_seen_episodes = episodes_current WHERE id = ?',
+    [id],
   );
 }
 
+/** What an update check read; omitted fields keep the stored value. */
+export type EpisodeUpdate = {
+  episodesCurrent: number;
+  episodesTotal: number | null;
+  newsId: string | null;
+  name?: string;
+  posterUrl?: string | null;
+  genres?: string[];
+};
+
 export async function applyEpisodeUpdate(
   id: number,
-  episodesCurrent: number,
-  episodesTotal: number | null,
-  name: string,
-  posterUrl: string | null,
-  genres: string[],
-  newsId: string | null,
+  update: EpisodeUpdate,
 ): Promise<{ increased: boolean; title: TitleRow }> {
   const db = await getDb();
   const existing = await getTitleById(id);
   if (!existing) throw new Error('Title not found');
 
+  const { episodesCurrent, newsId } = update;
   const nextCurrent =
     episodesCurrent === 0 && existing.episodes_current > 0
       ? existing.episodes_current
       : episodesCurrent;
-  const nextTotal = episodesTotal ?? existing.episodes_total;
+  const nextTotal = update.episodesTotal ?? existing.episodes_total;
   const increased = nextCurrent > existing.episodes_current;
   const status = preserveStatusOnUpdate(nextCurrent, nextTotal, existing.status);
   const now = new Date().toISOString();
-  const nextName = isPlaceholderTitle(name) ? existing.name : name;
-
-  const genresJson = JSON.stringify(genres);
+  const nextName =
+    update.name === undefined || isPlaceholderTitle(update.name) ? existing.name : update.name;
+  const posterUrl = update.posterUrl === undefined ? existing.poster_url : update.posterUrl;
+  const genresJson = update.genres ? JSON.stringify(update.genres) : existing.genres_json;
   const unread = increased ? 1 : existing.has_unread;
   const lastNotified = increased ? nextCurrent : existing.last_notified_episodes;
 
@@ -564,17 +604,17 @@ export type HistoryListItem = HistoryRow & {
 
 export async function listHistory(limit = 100): Promise<HistoryListItem[]> {
   const db = await getDb();
-  // One row per title: latest open/watch event only.
+  // One row per title: its latest open/watch event (one pass, not a subquery per row).
   return db.getAllAsync(
-    `SELECT h.*, t.name, t.poster_url, t.anitube_url
-     FROM history h
+    `SELECT h.id, h.title_id, h.event, h.at, h.note, t.name, t.poster_url, t.anitube_url
+     FROM (
+       SELECT *, ROW_NUMBER() OVER (
+         PARTITION BY title_id ORDER BY datetime(at) DESC, id DESC
+       ) AS rn
+       FROM history
+     ) h
      JOIN titles t ON t.id = h.title_id
-     WHERE h.id = (
-       SELECT h2.id FROM history h2
-       WHERE h2.title_id = h.title_id
-       ORDER BY datetime(h2.at) DESC, h2.id DESC
-       LIMIT 1
-     )
+     WHERE h.rn = 1
      ORDER BY datetime(h.at) DESC
      LIMIT ?`,
     [limit],
@@ -616,8 +656,8 @@ export async function countTitlesByStatus(): Promise<TitleStatusCounts> {
     sig: number | null;
   }>(
     `SELECT
-       SUM(status IN ('watching','ongoing')) AS watching,
-       SUM(status IN ('completed','finished')) AS completed,
+       SUM(status = 'watching') AS watching,
+       SUM(status = 'completed') AS completed,
        SUM(status = 'planned') AS planned,
        SUM(is_favorite = 1) AS favorites,
        -- id × status code (not id + code) so swapping two titles' statuses changes the sum
@@ -656,19 +696,10 @@ export async function listHiddenRecommendationUrls(): Promise<Set<string>> {
   return new Set(rows.map((r) => r.anitube_url));
 }
 
-export async function unhideRecommendation(url: string): Promise<void> {
-  const db = await getDb();
-  await db.runAsync('DELETE FROM recommendation_hidden WHERE anitube_url = ?', [url]);
+export function parseGenres(row: Pick<TitleRow, 'genres_json'>): string[] {
+  return parseJsonArray(row.genres_json);
 }
 
-export function parseGenres(row: TitleRow): string[] {
-  try {
-    const parsed = JSON.parse(row.genres_json);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
 // ---------------------------------------------------------------------------
 // Episode progress, per-title mute
 
@@ -710,18 +741,9 @@ export async function listContinueWatching(sort?: ListSort): Promise<TitleRow[]>
       : 'last_opened_at IS NULL, last_opened_at DESC, has_unread DESC, last_checked_at DESC';
   return db.getAllAsync<TitleRow>(
     `SELECT * FROM titles
-     WHERE status IN ('watching','ongoing')
+     WHERE status = 'watching'
        AND episodes_current > watched_episode
        AND (watched_episode > 0 OR last_opened_at IS NOT NULL OR has_unread = 1)
      ORDER BY ${order}`,
   );
-}
-
-/** Last time each title was opened in the player (for recency-weighted taste). */
-export async function listLastOpened(): Promise<Map<number, string>> {
-  const db = await getDb();
-  const rows = await db.getAllAsync<{ id: number; last_opened_at: string }>(
-    'SELECT id, last_opened_at FROM titles WHERE last_opened_at IS NOT NULL',
-  );
-  return new Map(rows.map((r) => [r.id, r.last_opened_at]));
 }

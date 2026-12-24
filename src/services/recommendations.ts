@@ -6,7 +6,7 @@ import {
   listMappedByAniHubIds,
   listMappedByMalIds,
 } from '../anihub/map';
-import { listAllCatalogEntries, parseJsonArray } from '../db/catalog';
+import { listAllCatalogEntries } from '../db/catalog';
 import {
   countTitlesByStatus,
   getDb,
@@ -20,6 +20,8 @@ import {
   upsertTitleFromParsed,
 } from '../db/database';
 import type { AniHubMapRow, CatalogCompletion, CatalogEntry, TitleRow } from '../db/types';
+import { compareUk } from '../lib/collate';
+import { parseJsonArray } from '../lib/json';
 import { getMalRecommendations, warmMalCache } from '../mal/jikan';
 import {
   addSimilarBoost,
@@ -27,6 +29,7 @@ import {
   buildTokenWeights,
   formatReason,
   learnMultipliers,
+  meanWeight,
   mmrRerank,
   PART_KEYS,
   recencyMultiplier,
@@ -92,8 +95,8 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   }
 }
 
-const isWatching = (s: string) => s === 'watching' || s === 'ongoing';
-const isCompleted = (s: string) => s === 'completed' || s === 'finished';
+const isWatching = (s: string) => s === 'watching';
+const isCompleted = (s: string) => s === 'completed';
 const isPlanned = (s: string) => s === 'planned';
 
 function sourceWeight(title: TitleRow): number {
@@ -319,12 +322,6 @@ export async function recordRecFeedback(rec: Recommendation, label: 0 | 1): Prom
   );
 }
 
-/** Current learned multipliers (for diagnostics in the UI). */
-export async function currentMultipliers(): Promise<{ multipliers: Multipliers; samples: number }> {
-  const samples = await loadFeedback();
-  return { multipliers: learnMultipliers(samples), samples: samples.length };
-}
-
 /** Pre-fetch MAL recommendations for top anchors in the background. */
 export async function warmMalRecommendations(limit = 5): Promise<number> {
   const history = [
@@ -365,11 +362,14 @@ export async function buildRecommendations(limit = DEFAULT_LIMIT): Promise<Recom
   const historyById = new Map(history.map((t) => [t.id, t]));
   const anchors = buildAnchors(history, catalogByUrl);
 
+  const translationWeights = buildTokenWeights(catalogEntries.map((e) => e.translations));
   const ctx: ScoringContext = {
     anchors,
-    anchorYears: anchors.map((a) => a.year).filter((y): y is number => y != null),
+    // Only the nearest year counts, so duplicates are dropped once here.
+    anchorYears: [...new Set(anchors.map((a) => a.year).filter((y): y is number => y != null))],
     weights: buildGenreWeights(catalogEntries),
-    translationWeights: buildTokenWeights(catalogEntries.map((e) => e.translations)),
+    translationWeights,
+    translationMean: meanWeight(translationWeights),
     multipliers,
     dropped: droppedTitles
       .map((t) => new Set(categoriesFor(t, catalogByUrl)))
@@ -430,7 +430,7 @@ export async function buildRecommendations(limit = DEFAULT_LIMIT): Promise<Recom
 
   const ranked = [...scored.values()]
     .filter((s) => s.score > 0)
-    .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name, 'uk'));
+    .sort((a, b) => b.score - a.score || compareUk(a.entry.name, b.entry.name));
   const picked = mmrRerank(ranked, limit, ctx.weights, MMR_LAMBDA);
 
   let maps: Awaited<ReturnType<typeof listAniHubMapsByUrls>> = new Map();
@@ -495,7 +495,7 @@ export async function countHistorySources(): Promise<HistorySourceStats> {
     }>(
       `SELECT
          (SELECT COUNT(*) FROM similar_cache s JOIN titles t ON t.id = s.from_title_id
-            WHERE t.status IN ('watching','ongoing','completed','finished','planned')) AS similar,
+            WHERE t.status IN ('watching','completed','planned')) AS similar,
          (SELECT COUNT(*) FROM catalog) AS catalog,
          (SELECT COUNT(*) FROM recommendation_hidden) AS hidden,
          (SELECT COALESCE(last_incremental_at, '') || '/' || COALESCE(last_full_import_at, '')
@@ -539,7 +539,7 @@ export async function loadCachedRecommendations(): Promise<RecommendationsCache 
   }
 }
 
-export async function saveRecommendationsCache(
+async function saveRecommendationsCache(
   items: Recommendation[],
   fingerprint: string,
 ): Promise<void> {
@@ -555,7 +555,11 @@ export async function invalidateRecommendationsCache(): Promise<void> {
   await setSetting(RECS_CACHE_KEY, '');
 }
 
-export async function updateCachedRecommendations(items: Recommendation[]): Promise<void> {
+/** Cache `items` against the current lists; returns the counts it fingerprinted. */
+export async function updateCachedRecommendations(
+  items: Recommendation[],
+): Promise<HistorySourceStats> {
   const stats = await countHistorySources();
   await saveRecommendationsCache(items, recommendationsFingerprint(stats));
+  return stats;
 }

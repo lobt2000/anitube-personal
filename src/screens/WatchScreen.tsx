@@ -17,7 +17,7 @@ import { addHistory, getTitleById, markTitleSeen, setWatchedEpisode } from '../d
 import type { TitleRow } from '../db/types';
 import { USER_AGENT } from '../anitube/constants';
 import { holdSiteRequests } from '../anitube/fetch';
-import { newsIdFromUrl } from '../anitube/parser';
+import { titleNewsId } from '../anitube/parser';
 import {
   PLAYER_BRIDGE_JS,
   parsePlayerMessage,
@@ -117,7 +117,7 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   useEffect(() => {
     if (!title || !siteMark || appliedMark.current === siteMark) return;
     appliedMark.current = siteMark;
-    const newsId = title.news_id || newsIdFromUrl(title.anitube_url);
+    const newsId = titleNewsId(title);
     const next = progressFromSite(siteMark, newsId, title.watched_episode);
     if (next == null) return;
     void setWatchedEpisode(title.id, next).then((saved) =>

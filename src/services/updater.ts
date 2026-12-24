@@ -1,7 +1,7 @@
 import { fetchAnimeMetadata, fetchMyListPage } from '../anitube/fetch';
 import { LIST_DEFS, normalizeUsername } from '../anitube/lists';
+import { getAiringSchedule } from '../anihub/client';
 import {
-  fetchAiringScheduleSafe,
   matchScheduleToTitles,
   prioritizeTitlesBySchedule,
   reminderCandidates,
@@ -9,23 +9,23 @@ import {
 } from '../anihub/schedule';
 import {
   applyEpisodeUpdate,
-  getSetting,
+  getUsername,
   healPlaceholderTitles,
   listTitles,
   markFullCheck,
-  parseGenres,
   replaceSimilar,
   setSetting,
   setTitleStatus,
   upsertTitleFromParsed,
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
+import { errorMessage } from '../lib/errorMessage';
 import { collectListCards, planUpdateChecks, type ListCard } from './listCheck';
 import { notifyUpdates, scheduleAiringReminders } from './notifications';
 import { queueTitleForSite, syncToSite } from './siteSync';
 
 /** Lists whose titles we poll for new episodes. */
-const ACTIVE_STATUSES = new Set<TitleStatus>(['watching', 'planned', 'ongoing', 'on_hold']);
+const ACTIVE_STATUSES = new Set<TitleStatus>(['watching', 'planned', 'on_hold']);
 
 /** The same lists on AniTube (/mylists/<nick>/<path>/). */
 const ACTIVE_LIST_PATHS = LIST_DEFS.filter((d) => ACTIVE_STATUSES.has(d.status)).map((d) => d.path);
@@ -36,7 +36,7 @@ const FULL_REFRESH_PER_SCAN = 6;
 /** Episode counts from the user's AniTube list pages; empty without a nick or login. */
 async function collectActiveListCards(): Promise<Map<string, ListCard>> {
   try {
-    const username = normalizeUsername((await getSetting('anitube_username')) ?? '');
+    const username = normalizeUsername((await getUsername()) ?? '');
     if (!username) return new Map();
     return await collectListCards(
       (path, page) => fetchMyListPage(username, path, page),
@@ -107,13 +107,9 @@ export function subscribeUpdateProgress(
 
 export async function checkAllTitlesForUpdates(options?: {
   notify?: boolean;
-  concurrency?: number;
 }): Promise<UpdateResult> {
   wantNotify = wantNotify || (options?.notify ?? false);
   if (inFlight) return inFlight;
-
-  // Keep at 1 by default: AniTube rate-limits aggressive parallel refresh (HTTP 429).
-  const concurrency = options?.concurrency ?? 1;
 
   inFlight = (async () => {
     try {
@@ -122,13 +118,13 @@ export async function checkAllTitlesForUpdates(options?: {
       // List changes still waiting for AniTube go out alongside the scan.
       void syncToSite().catch(() => undefined);
       const all = await listTitles('all');
-      // Notify mainly for active lists (watching / planned / legacy ongoing)
+      // Notify mainly for active lists (watching / planned / on hold)
       let titles = all.filter((t) => ACTIVE_STATUSES.has(t.status));
 
       // AniHub airing schedule: check mapped titles that air soon first (optional).
       let trackedAiring: TrackedAiring[] = [];
       try {
-        const slots = await fetchAiringScheduleSafe();
+        const slots = await getAiringSchedule({ onlyUkrainian: true });
         trackedAiring = await matchScheduleToTitles(slots, titles);
         titles = prioritizeTitlesBySchedule(titles, trackedAiring);
       } catch {
@@ -138,6 +134,18 @@ export async function checkAllTitlesForUpdates(options?: {
       const result: UpdateResult = { checked: 0, updated: [], errors: [] };
       const report = () =>
         emitProgress({ done: result.checked + result.errors.length, total: titles.length });
+      /** Count one title's check; a failure is recorded, not thrown. */
+      const check = async (row: TitleRow, update: () => Promise<{ increased: boolean; title: TitleRow }>) => {
+        try {
+          const { increased, title } = await update();
+          result.checked += 1;
+          if (increased) {
+            result.updated.push({ title, previous: row.episodes_current, current: title.episodes_current });
+          }
+        } catch (error) {
+          result.errors.push({ url: row.anitube_url, name: row.name, message: errorMessage(error) });
+        }
+      };
 
       // List pages first: a few requests cover a whole list; the rest get their own page.
       const cards = titles.length ? await collectActiveListCards() : new Map<string, ListCard>();
@@ -145,75 +153,36 @@ export async function checkAllTitlesForUpdates(options?: {
       report();
 
       for (const { row, card } of plan.fromList) {
-        try {
-          const previous = row.episodes_current;
-          const { increased, title } = await applyEpisodeUpdate(
-            row.id,
-            card.episodesCurrent,
-            card.episodesTotal,
-            row.name,
-            row.poster_url,
-            parseGenres(row),
-            row.news_id ?? card.newsId,
-          );
-          result.checked += 1;
-          if (increased) {
-            result.updated.push({ title, previous, current: title.episodes_current });
-          }
-        } catch (error) {
-          result.errors.push({
-            url: row.anitube_url,
-            name: row.name,
-            message: error instanceof Error ? error.message : String(error),
-          });
-        }
+        // A list card only has counts: name, poster and genres stay as stored.
+        await check(row, () =>
+          applyEpisodeUpdate(row.id, {
+            episodesCurrent: card.episodesCurrent,
+            episodesTotal: card.episodesTotal,
+            newsId: row.news_id ?? card.newsId,
+          }),
+        );
       }
       report();
 
-      const fullTitles = plan.fullFetch;
-      let index = 0;
-      async function worker() {
-        while (index < fullTitles.length) {
-          const currentIndex = index++;
-          const row = fullTitles[currentIndex];
-          try {
-            const parsed = await fetchAnimeMetadata(row.anitube_url);
-            const previous = row.episodes_current;
-            const { increased, title } = await applyEpisodeUpdate(
-              row.id,
-              parsed.episodesCurrent,
-              parsed.episodesTotal,
-              parsed.name,
-              parsed.posterUrl,
-              parsed.genres,
-              parsed.newsId,
-            );
-            await replaceSimilar(row.id, parsed.similar);
-            await markFullCheck(row.id);
-            result.checked += 1;
-            if (increased) {
-              result.updated.push({
-                title,
-                previous,
-                current: parsed.episodesCurrent,
-              });
-            }
-          } catch (error) {
-            result.errors.push({
-              url: row.anitube_url,
-              name: row.name,
-              message: error instanceof Error ? error.message : String(error),
-            });
-          }
-          report();
-        }
+      // One at a time: AniTube rate-limits parallel requests (HTTP 429).
+      for (const row of plan.fullFetch) {
+        await check(row, async () => {
+          const parsed = await fetchAnimeMetadata(row.anitube_url);
+          const outcome = await applyEpisodeUpdate(row.id, {
+            episodesCurrent: parsed.episodesCurrent,
+            episodesTotal: parsed.episodesTotal,
+            newsId: parsed.newsId,
+            name: parsed.name,
+            posterUrl: parsed.posterUrl,
+            genres: parsed.genres,
+          });
+          await replaceSimilar(row.id, parsed.similar);
+          await markFullCheck(row.id);
+          return outcome;
+        });
+        report();
       }
 
-      await Promise.all(
-        Array.from({ length: Math.min(concurrency, fullTitles.length || 1) }, () =>
-          worker(),
-        ),
-      );
       // An all-failed (e.g. offline) scan must not look like a fresh check.
       if (result.checked > 0) {
         try {

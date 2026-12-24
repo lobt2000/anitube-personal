@@ -1,7 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { getDb, getSetting, setSetting, withTransaction } from '../db/database';
+import { getDb, getUsername, parseGenres, saveUsername, withTransaction } from '../db/database';
 import type { TitleRow } from '../db/types';
 import {
   BACKUP_APP,
@@ -10,8 +10,6 @@ import {
   parseBackup,
   type BackupFile,
 } from './backupFormat';
-
-const USERNAME_KEY = 'anitube_username';
 
 export async function buildBackup(): Promise<BackupFile> {
   const db = await getDb();
@@ -24,7 +22,7 @@ export async function buildBackup(): Promise<BackupFile> {
     db.getAllAsync<{ url: string; name: string | null; hiddenAt: string }>(
       'SELECT anitube_url AS url, name, hidden_at AS hiddenAt FROM recommendation_hidden',
     ),
-    getSetting(USERNAME_KEY),
+    getUsername(),
   ]);
 
   return {
@@ -42,20 +40,11 @@ export async function buildBackup(): Promise<BackupFile> {
       episodesTotal: t.episodes_total,
       watchedEpisode: t.watched_episode ?? 0,
       notifyMuted: t.notify_muted === 1,
-      genres: safeGenres(t.genres_json),
+      genres: parseGenres(t),
     })),
     history,
     hidden,
   };
-}
-
-function safeGenres(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
 }
 
 /** Write the backup to the cache dir and open the system share sheet (Drive, Telegram, Files…). */
@@ -154,8 +143,8 @@ export async function restoreBackup(backup: BackupFile): Promise<RestoreResult> 
     }
   });
 
-  if (backup.username && !(await getSetting(USERNAME_KEY))) {
-    await setSetting(USERNAME_KEY, backup.username);
+  if (backup.username && !(await getUsername())) {
+    await saveUsername(backup.username);
   }
   return { titles: backup.titles.length, history, hidden };
 }

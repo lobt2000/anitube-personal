@@ -17,7 +17,7 @@ export function defineBackgroundTask(): void {
 
   TaskManager.defineTask(BACKGROUND_UPDATE_TASK, async () => {
     try {
-      await checkAllTitlesForUpdates({ notify: true, concurrency: 1 });
+      await checkAllTitlesForUpdates({ notify: true });
       return BackgroundTask.BackgroundTaskResult.Success;
     } catch {
       return BackgroundTask.BackgroundTaskResult.Failed;

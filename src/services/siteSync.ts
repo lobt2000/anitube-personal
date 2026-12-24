@@ -1,6 +1,6 @@
 import { postMyListStatus } from '../anitube/fetch';
 import { siteStatusId } from '../anitube/myLists';
-import { newsIdFromUrl } from '../anitube/parser';
+import { titleNewsId } from '../anitube/parser';
 import { getDb, getTitleById, setTitleStatus } from '../db/database';
 import {
   countSiteQueue,
@@ -30,7 +30,7 @@ export async function changeTitleStatus(id: number, status: TitleStatus): Promis
 export async function queueTitleForSite(id: number): Promise<void> {
   const title = await getTitleById(id);
   if (!title) return;
-  const newsId = title.news_id || newsIdFromUrl(title.anitube_url);
+  const newsId = titleNewsId(title);
   if (!newsId) return;
   await enqueueSiteStatus(await getDb(), {
     newsId,

@@ -1,13 +1,12 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { FlatList, StyleSheet, View } from 'react-native';
+import { ListSeparator } from '../components/ListSeparator';
 import { EmptyState } from '../components/EmptyState';
 import { TitleCard } from '../components/TitleCard';
 import { listHistory, type HistoryListItem } from '../db/database';
 import { openWatch } from '../navigation/watch';
 import { colors, spacing } from '../theme';
-
-const Separator = () => <View style={{ height: spacing.sm }} />;
 
 export function HistoryScreen() {
   const [items, setItems] = useState<HistoryListItem[]>([]);
@@ -31,7 +30,7 @@ export function HistoryScreen() {
         data={items}
         keyExtractor={(item) => String(item.id)}
         contentContainerStyle={items.length ? undefined : styles.emptyContainer}
-        ItemSeparatorComponent={Separator}
+        ItemSeparatorComponent={ListSeparator}
         ListEmptyComponent={
           <EmptyState icon="time-outline" title="Історія з’явиться після відкриття тайтлів." />
         }

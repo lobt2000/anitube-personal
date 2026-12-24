@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -10,7 +10,9 @@ import {
 } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { getCatalogMeta } from '../db/catalog';
-import { getSetting } from '../db/database';
+import { isAuthMessage } from '../anitube/myLists';
+import { getUsername } from '../db/database';
+import { errorMessage } from '../lib/errorMessage';
 import {
   ensureBundledCatalogImported,
   exportWikiToDocuments,
@@ -25,7 +27,7 @@ import { colors, spacing } from '../theme';
 function siteSyncLabel(state: SiteSyncState): string {
   if (state.pending === 0) return 'Зміни списків з додатка вже на AniTube.';
   const waiting = `Чекають надсилання: ${state.pending}.`;
-  if (state.lastError && /авториз/i.test(state.lastError)) {
+  if (state.lastError && isAuthMessage(state.lastError)) {
     return `${waiting} Увійдіть на AniTube кнопкою вище.`;
   }
   if (state.lastError) {
@@ -51,12 +53,6 @@ export function AccountScreen() {
       if (n > 0) success();
     },
   });
-  const usernameRef = useRef('');
-
-  useEffect(() => {
-    usernameRef.current = username;
-  }, [username]);
-
   const [siteSync, setSiteSync] = useState<SiteSyncState | null>(null);
   const [siteSyncBusy, setSiteSyncBusy] = useState(false);
 
@@ -104,9 +100,20 @@ export function AccountScreen() {
     })();
   }, [refreshCatalogInfo]);
 
-  const runCatalogSync = async () => {
+  /** Catalog / backup / wiki buttons: one at a time, failures shown under `alertTitle`. */
+  const runBusy = async (alertTitle: string, task: () => Promise<void>) => {
     setCatalogBusy(true);
     try {
+      await task();
+    } catch (error) {
+      Alert.alert(alertTitle, errorMessage(error));
+    } finally {
+      setCatalogBusy(false);
+    }
+  };
+
+  const runCatalogSync = () =>
+    runBusy('Каталог', async () => {
       const boot = await ensureBundledCatalogImported();
       if (boot.imported) setCatalogInfo(boot.reason);
       const result = await syncCatalogIncremental({
@@ -115,24 +122,13 @@ export function AccountScreen() {
       setCatalogInfo(
         `Каталог оновлено: +${result.inserted} нових, ~${result.changed} змін, сторінок ${result.pagesFetched}, всього ${result.entryCount}`,
       );
-    } catch (error) {
-      Alert.alert('Каталог', error instanceof Error ? error.message : String(error));
-    } finally {
-      setCatalogBusy(false);
-    }
-  };
+    });
 
-  const runBackupExport = async () => {
-    setCatalogBusy(true);
-    try {
+  const runBackupExport = () =>
+    runBusy('Резервна копія', async () => {
       const { titles } = await exportBackup();
       setCatalogInfo(`Резервну копію створено: ${titles} тайтлів`);
-    } catch (error) {
-      Alert.alert('Резервна копія', error instanceof Error ? error.message : String(error));
-    } finally {
-      setCatalogBusy(false);
-    }
-  };
+    });
 
   const runBackupImport = () => {
     Alert.alert(
@@ -142,49 +138,33 @@ export function AccountScreen() {
         { text: 'Скасувати', style: 'cancel' },
         {
           text: 'Вибрати файл',
-          onPress: () => {
-            void (async () => {
-              setCatalogBusy(true);
-              try {
-                const r = await importBackup();
-                if (r) {
-                  Alert.alert(
-                    'Відновлено',
-                    `Тайтлів: ${r.titles}\nПодій історії: ${r.history}\nПриховано: ${r.hidden}`,
-                  );
-                  const saved = await getSetting('anitube_username');
-                  if (saved && !usernameRef.current) setUsername(saved);
-                }
-              } catch (error) {
-                Alert.alert('Відновлення', error instanceof Error ? error.message : String(error));
-              } finally {
-                setCatalogBusy(false);
-              }
-            })();
-          },
+          onPress: () =>
+            void runBusy('Відновлення', async () => {
+              const r = await importBackup();
+              if (!r) return;
+              Alert.alert(
+                'Відновлено',
+                `Тайтлів: ${r.titles}\nПодій історії: ${r.history}\nПриховано: ${r.hidden}`,
+              );
+              // The backup's nick fills the field only if it is still empty.
+              const saved = await getUsername();
+              if (saved) setUsername((current) => current || saved);
+            }),
         },
       ],
     );
   };
 
-  const runWikiExport = async () => {
-    setCatalogBusy(true);
-    try {
+  const runWikiExport = () =>
+    runBusy('Wiki', async () => {
       const { dir, files } = await exportWikiToDocuments();
       Alert.alert('Wiki', `Записано ${files} файлів у\n${dir}`);
       await refreshCatalogInfo();
-    } catch (error) {
-      Alert.alert('Wiki', error instanceof Error ? error.message : String(error));
-    } finally {
-      setCatalogBusy(false);
-    }
-  };
-
-  const showWeb = phase === 'login' || phase === 'importing';
+    });
 
   return (
     <View style={styles.container}>
-      {showWeb ? null : (
+      {webView ? null : (
         <Pressable
           style={styles.historyRow}
           onPress={() => router.push('/history')}

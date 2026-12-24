@@ -1,4 +1,4 @@
-import { newsIdFromUrl } from '../anitube/parser';
+import { newsIdFromUrl, titleNewsId } from '../anitube/parser';
 import type { SearchResult, TitleRow } from '../db/types';
 
 /**
@@ -72,7 +72,7 @@ export function planUpdateChecks(
 ): UpdatePlan {
   const usable = new Map<number, ListCard & { episodesCurrent: number }>();
   titles.forEach((row) => {
-    const newsId = row.news_id || newsIdFromUrl(row.anitube_url);
+    const newsId = titleNewsId(row);
     const card = newsId ? cards.get(newsId) : undefined;
     if (card && card.episodesCurrent != null && card.episodesCurrent > 0) {
       usable.set(row.id, { ...card, episodesCurrent: card.episodesCurrent });

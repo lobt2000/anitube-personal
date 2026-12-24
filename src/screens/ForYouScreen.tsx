@@ -9,9 +9,12 @@ import {
   View,
 } from 'react-native';
 import { runAniHubMapBatch } from '../anihub/map';
+import { ListSeparator } from '../components/ListSeparator';
 import { SkeletonList } from '../components/SkeletonCard';
 import { TitleCard } from '../components/TitleCard';
 import { hideRecommendation } from '../db/database';
+import { compareUk } from '../lib/collate';
+import { errorMessage } from '../lib/errorMessage';
 import { openWatch } from '../navigation/watch';
 import { ensureBundledCatalogImported } from '../services/catalogBootstrap';
 import { syncCatalogIncremental } from '../services/catalogSync';
@@ -23,19 +26,17 @@ import {
   loadCachedRecommendations,
   recommendationsFingerprint,
   recordRecFeedback,
-  saveRecommendationsCache,
   updateCachedRecommendations,
   warmMalRecommendations,
   type HistorySourceStats,
   type Recommendation,
 } from '../services/recommendations';
+import { topByCount } from '../services/recommendationScoring';
 import { addTitleByUrl } from '../services/updater';
 import { colors, spacing } from '../theme';
 
 const COLD_START_THRESHOLD = 3;
 const TOP_GENRE_CHIPS = 8;
-
-const Separator = () => <View style={{ height: spacing.sm }} />;
 
 type CompletionFilter = 'all' | 'ongoing';
 
@@ -109,8 +110,7 @@ export function ForYouScreen() {
     async (recs: Recommendation[]) => {
       setItems(recs);
       setFromCache(false);
-      const stats = await countHistorySources();
-      await saveRecommendationsCache(recs, recommendationsFingerprint(stats));
+      const stats = await updateCachedRecommendations(recs);
       applyStatsBanner(stats, recs.length);
     },
     [applyStatsBanner],
@@ -204,10 +204,7 @@ export function ForYouScreen() {
         counts.set(g, (counts.get(g) ?? 0) + 1);
       }
     }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'uk'))
-      .slice(0, TOP_GENRE_CHIPS)
-      .map(([g]) => g);
+    return topByCount(counts, TOP_GENRE_CHIPS);
   }, [items]);
 
   const typeChips = useMemo(() => {
@@ -215,7 +212,7 @@ export function ForYouScreen() {
     for (const item of items) {
       if (item.animeType) set.add(item.animeType);
     }
-    return [...set].sort((a, b) => a.localeCompare(b, 'uk'));
+    return [...set].sort(compareUk);
   }, [items]);
 
   const filtered = useMemo(() => {
@@ -243,22 +240,27 @@ export function ForYouScreen() {
     });
   };
 
-  const addToPlanned = async (item: Recommendation) => {
+  /** One card action at a time (its buttons show busy); failures become an alert. */
+  const runOnItem = async (item: Recommendation, action: () => Promise<void>) => {
     setBusyUrl(item.url);
     try {
-      await addTitleByUrl(item.url, { status: 'planned' });
-      void recordRecFeedback(item, 1).catch(() => undefined);
-      await removeFromList(item.url);
+      await action();
     } catch (error) {
-      Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
+      Alert.alert('Помилка', errorMessage(error));
     } finally {
       setBusyUrl(null);
     }
   };
 
-  const addWatchingAndOpen = async (item: Recommendation) => {
-    setBusyUrl(item.url);
-    try {
+  const addToPlanned = (item: Recommendation) =>
+    runOnItem(item, async () => {
+      await addTitleByUrl(item.url, { status: 'planned' });
+      void recordRecFeedback(item, 1).catch(() => undefined);
+      await removeFromList(item.url);
+    });
+
+  const addWatchingAndOpen = (item: Recommendation) =>
+    runOnItem(item, async () => {
       const title = await addTitleByUrl(item.url, { status: 'watching' });
       void recordRecFeedback(item, 1).catch(() => undefined);
       openWatch({
@@ -267,25 +269,14 @@ export function ForYouScreen() {
         name: title.name,
       });
       await removeFromList(item.url);
-    } catch (error) {
-      Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusyUrl(null);
-    }
-  };
+    });
 
-  const dismissItem = async (item: Recommendation) => {
-    setBusyUrl(item.url);
-    try {
+  const dismissItem = (item: Recommendation) =>
+    runOnItem(item, async () => {
       await hideRecommendation(item.url, item.name);
       void recordRecFeedback(item, 0).catch(() => undefined);
       await removeFromList(item.url);
-    } catch (error) {
-      Alert.alert('Помилка', error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusyUrl(null);
-    }
-  };
+    });
 
   if (loading && items.length === 0) {
     return (
@@ -384,7 +375,7 @@ export function ForYouScreen() {
         data={filtered}
         keyExtractor={(item) => item.url}
         contentContainerStyle={filtered.length ? undefined : styles.emptyContainer}
-        ItemSeparatorComponent={Separator}
+        ItemSeparatorComponent={ListSeparator}
         ListEmptyComponent={
           <Text style={styles.empty}>
             {items.length

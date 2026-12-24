@@ -1,11 +1,11 @@
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { STATUS_LABELS } from '../anitube/lists';
+import { LIST_DEFS, STATUS_LABELS } from '../anitube/lists';
 import type { TitleRow, TitleStatus } from '../db/types';
 import { colors, spacing } from '../theme';
 import { EpisodeStepper } from './EpisodeStepper';
 
-const STATUSES: TitleStatus[] = ['watching', 'planned', 'completed', 'on_hold', 'dropped'];
+const STATUSES = LIST_DEFS.map((d) => d.status);
 
 type Props = {
   title: TitleRow | null;

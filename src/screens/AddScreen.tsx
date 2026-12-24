@@ -9,9 +9,11 @@ import {
   Pressable,
   Alert,
 } from 'react-native';
+import { ListSeparator } from '../components/ListSeparator';
 import { TitleCard } from '../components/TitleCard';
 import type { SearchResult } from '../db/types';
 import { searchAnime } from '../anitube/fetch';
+import { errorMessage } from '../lib/errorMessage';
 import { openWatch } from '../navigation/watch';
 import { addTitleByUrl } from '../services/updater';
 import { colors, spacing } from '../theme';
@@ -36,7 +38,7 @@ export function AddScreen() {
         name: title.name,
       });
     } catch (error) {
-      Alert.alert('Не вдалося додати', error instanceof Error ? error.message : String(error));
+      Alert.alert('Не вдалося додати', errorMessage(error));
     } finally {
       setBusy(false);
     }
@@ -50,7 +52,7 @@ export function AddScreen() {
       setResults(found);
       setMessage(found.length ? `Знайдено: ${found.length}` : 'Нічого не знайдено');
     } catch (error) {
-      Alert.alert('Пошук не вдався', error instanceof Error ? error.message : String(error));
+      Alert.alert('Пошук не вдався', errorMessage(error));
     } finally {
       setBusy(false);
     }
@@ -100,7 +102,7 @@ export function AddScreen() {
         data={results}
         keyExtractor={(item) => item.url}
         style={{ marginTop: spacing.md }}
-        ItemSeparatorComponent={() => <View style={{ height: spacing.sm }} />}
+        ItemSeparatorComponent={ListSeparator}
         renderItem={({ item }) => (
           <TitleCard
             name={item.name}

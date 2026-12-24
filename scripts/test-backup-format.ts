@@ -30,6 +30,18 @@ assert.equal(parsed.titles[0].favorite, true);
 assert.deepEqual(parsed.titles[0].genres, ['x'], 'non-string genres dropped');
 assert.equal(parsed.titles[1].status, 'watching', 'unknown status falls back');
 assert.equal(parsed.titles[1].watchedEpisode, 0, 'negative progress clamped');
+const statusOf = (status: string) =>
+  parseBackup(
+    JSON.stringify({
+      app: 'anitube-personal',
+      version: 1,
+      titles: [{ url: 'https://anitube.in.ua/1-a.html', name: 'A', status }],
+    }),
+  ).titles[0].status;
+assert.equal(statusOf('ongoing'), 'watching', 'legacy ongoing → watching');
+assert.equal(statusOf('finished'), 'completed', 'legacy finished → completed');
+assert.equal(statusOf('toString'), 'watching', 'prototype keys are not statuses');
+assert.equal(statusOf('on_hold'), 'on_hold');
 assert.equal(parsed.history.length, 1, 'invalid dates dropped');
 assert.equal(parsed.hidden.length, 1);
 assert.equal(backupFileName(new Date('2026-12-23T09:00:00Z')), 'anitube-backup-2026-12-23.json');

@@ -1,3 +1,4 @@
+import { compareUk } from '../lib/collate';
 import type { CatalogEntry } from '../db/types';
 
 export type WikiFiles = Record<string, string>;
@@ -23,6 +24,7 @@ function titleLine(e: CatalogEntry): string {
   return `- [${e.name}](${e.url}) · ${year} · ${eps} · ${e.completion} · ${cats} · переклад: ${tr}`;
 }
 
+/** Buckets keep the input order, so sort `entries` first (buildWikiFiles does). */
 function groupBy(
   entries: CatalogEntry[],
   keyFn: (e: CatalogEntry) => string[],
@@ -37,16 +39,13 @@ function groupBy(
       map.set(key, arr);
     }
   }
-  for (const arr of map.values()) {
-    arr.sort((a, b) => a.name.localeCompare(b.name, 'uk'));
-  }
   return map;
 }
 
 /** Build LLM-facing Markdown wiki from catalog entries. */
 export function buildWikiFiles(entries: CatalogEntry[]): WikiFiles {
   const files: WikiFiles = {};
-  const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name, 'uk'));
+  const sorted = [...entries].sort((a, b) => compareUk(a.name, b.name));
 
   const byCategory = groupBy(sorted, (e) => e.categories);
   const byTranslation = groupBy(sorted, (e) => e.translations);
@@ -82,14 +81,14 @@ Generated for LLM / recommendation context. Source: anitube.in.ua list pages.
 ## Category index
 
 ${[...byCategory.keys()]
-  .sort((a, b) => a.localeCompare(b, 'uk'))
+  .sort(compareUk)
   .map((k) => `- [${k}](by-category/${slugify(k)}.md) (${byCategory.get(k)!.length})`)
   .join('\n')}
 
 ## Translation index
 
 ${[...byTranslation.keys()]
-  .sort((a, b) => a.localeCompare(b, 'uk'))
+  .sort(compareUk)
   .map((k) => `- [${k}](by-translation/${slugify(k)}.md) (${byTranslation.get(k)!.length})`)
   .join('\n')}
 `;
@@ -123,10 +122,6 @@ ${list.map(titleLine).join('\n')}
   }
 
   return files;
-}
-
-export function catalogToJsonl(entries: CatalogEntry[]): string {
-  return entries.map((e) => JSON.stringify(e)).join('\n') + (entries.length ? '\n' : '');
 }
 
 export function parseCatalogJsonl(text: string): CatalogEntry[] {

@@ -27,15 +27,14 @@ export type BackupFile = {
   hidden: { url: string; name: string | null; hiddenAt: string }[];
 };
 
-const STATUSES = new Set<TitleStatus>([
-  'watching',
-  'planned',
-  'completed',
-  'on_hold',
-  'dropped',
-  'ongoing',
-  'finished',
-]);
+const STATUSES = new Set<TitleStatus>(['watching', 'planned', 'completed', 'on_hold', 'dropped']);
+
+/** Old backups may carry the legacy names; the app only stores the current ones. */
+function backupStatus(raw: unknown): TitleStatus {
+  if (raw === 'ongoing') return 'watching';
+  if (raw === 'finished') return 'completed';
+  return STATUSES.has(raw as TitleStatus) ? (raw as TitleStatus) : 'watching';
+}
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
 const num = (v: unknown, fallback: number): number =>
@@ -62,12 +61,11 @@ export function parseBackup(text: string): BackupFile {
     const url = str(r.url);
     const name = str(r.name);
     if (!url || !name || !isAniTubeUrl(url)) continue;
-    const status = STATUSES.has(r.status as TitleStatus) ? (r.status as TitleStatus) : 'watching';
     titles.push({
       url,
       name,
       posterUrl: str(r.posterUrl),
-      status,
+      status: backupStatus(r.status),
       favorite: r.favorite === true,
       episodesCurrent: Math.max(0, num(r.episodesCurrent, 0)),
       episodesTotal: typeof r.episodesTotal === 'number' ? r.episodesTotal : null,

@@ -1,4 +1,5 @@
 import type { MyListResult } from '../anitube/myLists';
+import { errorMessage } from '../lib/errorMessage';
 
 /**
  * List changes made in the app that still have to reach the user's AniTube lists.
@@ -99,7 +100,7 @@ export async function flushSiteQueue(
     try {
       result = await post(row.news_id, row.status_id);
     } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
+      lastError = errorMessage(error);
       await noteError(row, lastError);
       stoppedBy = 'network';
       break;

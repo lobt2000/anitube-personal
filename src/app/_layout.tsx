@@ -71,14 +71,15 @@ export default function RootLayout() {
       await configureAndroidChannel();
       // New users get the prompt from the welcome flow instead.
       if (decision !== 'show') await askNotificationsIfUndetermined();
+      if (!cancelled) {
+        setOnboarded(decision !== 'show');
+        setReady(true);
+      }
+      // The first screen doesn't need it, so it no longer delays it.
       try {
         await registerBackgroundUpdates();
       } catch {
         // Background tasks are best-effort on Android.
-      }
-      if (!cancelled) {
-        setOnboarded(decision !== 'show');
-        setReady(true);
       }
       void checkAllTitlesForUpdates({ notify: false }).catch(() => undefined);
     })().catch(() => {

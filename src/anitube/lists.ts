@@ -1,15 +1,5 @@
 import { SITE_ORIGIN } from './constants';
-import { parseSearchResults } from './parser';
-import type { SearchResult, TitleStatus } from '../db/types';
-
-/** AniTube mylists path segment → app status */
-export const LIST_DEFS = [
-  { path: 'watch', status: 'watching' as TitleStatus, label: 'Переглядаю' },
-  { path: 'will', status: 'planned' as TitleStatus, label: 'Заплановано' },
-  { path: 'seen', status: 'completed' as TitleStatus, label: 'Переглянуто' },
-  { path: 'poned', status: 'on_hold' as TitleStatus, label: 'Відкладено' },
-  { path: 'aband', status: 'dropped' as TitleStatus, label: 'Покинуто' },
-] as const;
+import type { TitleStatus } from '../db/types';
 
 export const STATUS_LABELS: Record<TitleStatus, string> = {
   watching: 'Переглядаю',
@@ -21,6 +11,15 @@ export const STATUS_LABELS: Record<TitleStatus, string> = {
   ongoing: 'Переглядаю',
   finished: 'Переглянуто',
 };
+
+/** AniTube mylists path segment → app status, in the site's (and the app's) list order. */
+export const LIST_DEFS = [
+  { path: 'watch', status: 'watching' as TitleStatus, label: STATUS_LABELS.watching },
+  { path: 'will', status: 'planned' as TitleStatus, label: STATUS_LABELS.planned },
+  { path: 'seen', status: 'completed' as TitleStatus, label: STATUS_LABELS.completed },
+  { path: 'poned', status: 'on_hold' as TitleStatus, label: STATUS_LABELS.on_hold },
+  { path: 'aband', status: 'dropped' as TitleStatus, label: STATUS_LABELS.dropped },
+] as const;
 
 /** decodeURIComponent that never throws; DLE encodes spaces in /user/ links as "+". */
 function safeDecode(segment: string): string {
@@ -67,10 +66,6 @@ export function listPageUrl(username: string, path: string, page: number): strin
   return page <= 1
     ? `${SITE_ORIGIN}/mylists/${user}/${path}/`
     : `${SITE_ORIGIN}/mylists/${user}/${path}/page/${page}/`;
-}
-
-export function parseListPage(html: string): SearchResult[] {
-  return parseSearchResults(html);
 }
 
 export function hasNextListPage(html: string, currentPage: number): boolean {

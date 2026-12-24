@@ -11,14 +11,6 @@ export {
   type TrackedAiring,
 } from './schedulePriority';
 
-export async function fetchAiringScheduleSafe(): Promise<AniHubAiringSlot[]> {
-  try {
-    return await getAiringSchedule({ onlyUkrainian: true });
-  } catch {
-    return [];
-  }
-}
-
 export async function matchScheduleToTitles(
   slots: AniHubAiringSlot[],
   titles: TitleRow[],

@@ -12,6 +12,7 @@
  *     from the user's add/hide feedback re-weight it.
  *  4. MMR re-ranking trades a little relevance for variety in the final list.
  */
+import { compareUk } from '../lib/collate';
 import type { CatalogEntry } from '../db/types';
 
 export const WEIGHTS = {
@@ -219,6 +220,8 @@ export type ScoringContext = {
   weights: TokenWeights;
   /** Dub-team IDF (optional; flat weights when absent) */
   translationWeights?: TokenWeights;
+  /** meanWeight(translationWeights), computed once per build instead of per candidate. */
+  translationMean?: number;
   multipliers?: Multipliers;
 };
 
@@ -289,16 +292,18 @@ export function negativePenalty(
   return penalty;
 }
 
-function topByCount(bag: Map<string, number>, cap: number): string[] {
+/** The `cap` most frequent keys; ties in Ukrainian alphabetical order. */
+export function topByCount(bag: Map<string, number>, cap: number): string[] {
   return [...bag.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'uk'))
+    .sort((a, b) => b[1] - a[1] || compareUk(a[0], b[0]))
     .slice(0, cap)
     .map(([k]) => k);
 }
 
 export function scoreCandidate(entry: CatalogEntry, ctx: ScoringContext): Scored | null {
   const m = ctx.multipliers ?? neutralMultipliers();
-  const trMean = ctx.translationWeights ? meanWeight(ctx.translationWeights) : 1;
+  const trMean =
+    ctx.translationMean ?? (ctx.translationWeights ? meanWeight(ctx.translationWeights) : 1);
   const features = toFeatures(entry);
   const parts = emptyParts();
   const sources: { name: string; contrib: number }[] = [];
