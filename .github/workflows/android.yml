@@ -53,12 +53,15 @@ jobs:
         run: npx expo prebuild --platform android --no-install
 
       # Release build: the JS bundle is inside the APK, so it runs without a dev server.
-      # Phone ABIs only; x86 is for emulators and roughly doubles the native build.
+      # 64-bit phones only (arm64-v8a): every C++ library is compiled once per ABI, and
+      # 32-bit-only phones are years old. Add armeabi-v7a back for one of those.
+      # --build-cache reuses unchanged modules' outputs from earlier runs (setup-gradle
+      # keeps the cache); C++ is not cached.
       - name: Build release APK
         working-directory: android
         run: >-
-          ./gradlew assembleRelease --stacktrace
-          -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+          ./gradlew assembleRelease --stacktrace --build-cache
+          -PreactNativeArchitectures=arm64-v8a
           "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g"
 
       # Gradle signs with the template's debug key. Re-sign with the fixed key from repo secrets,
