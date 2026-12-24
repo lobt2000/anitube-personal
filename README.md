@@ -68,6 +68,22 @@ Or with EAS:
 npx eas-cli build --platform android --profile preview
 ```
 
+Or with GitHub Actions (no EAS build needed): `.github/workflows/android.yml` builds the APK on every
+push to `master`, on pull requests, and on demand (Actions → Android build → Run workflow). Download it
+from the run's **Artifacts** (`anitube-personal-release`).
+
+It signs with these repository secrets (Settings → Secrets and variables → Actions). Use the EAS keystore,
+otherwise the APK will not install over the existing app. Download it with
+`npx eas-cli@latest credentials -p android` → production → credentials.json → Download; the values are in
+`credentials.json`:
+
+| Secret | Value |
+|--------|-------|
+| `SIGNING_KEYSTORE_BASE64` | the keystore file, base64-encoded |
+| `SIGNING_KEYSTORE_PASSWORD` | `keystorePassword` |
+| `SIGNING_KEY_ALIAS` | `keyAlias` |
+| `SIGNING_KEY_PASSWORD` | `keyPassword` |
+
 ## Catalog + LLM wiki
 
 Full AniTube listing dump for recommendations (Переглядаю / Переглянуто) and an LLM-readable wiki:
