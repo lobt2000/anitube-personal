@@ -30,6 +30,8 @@ export interface TitleRow {
   notify_muted: number;
   last_opened_at: string | null;
   last_episode_at: string | null;
+  /** Last time the update scan read the title's own page (not just a list page). */
+  last_full_check_at: string | null;
 }
 
 export interface HistoryRow {

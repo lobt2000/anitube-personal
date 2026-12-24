@@ -1,6 +1,7 @@
 import { createHold } from '../lib/hold';
 import { createThrottledFetcher } from '../net/throttledFetch';
 import { SITE_ORIGIN, USER_AGENT } from './constants';
+import { hasNextListPage, listPageUrl, parseListPage } from './lists';
 import { parseMyListResponse, type MyListResult } from './myLists';
 import {
   animeListPageUrl,
@@ -61,6 +62,16 @@ export async function postMyListStatus(newsId: string, statusId: string): Promis
     },
   });
   return parseMyListResponse(await response.text());
+}
+
+/** One page of the user's AniTube list (needs the AniTube login, see postMyListStatus). */
+export async function fetchMyListPage(
+  username: string,
+  path: string,
+  page: number,
+): Promise<{ items: SearchResult[]; hasNext: boolean }> {
+  const html = await fetchText(listPageUrl(username, path, page));
+  return { items: parseListPage(html), hasNext: hasNextListPage(html, page) };
 }
 
 export async function fetchAnimeMetadata(url: string): Promise<ParsedAnime> {

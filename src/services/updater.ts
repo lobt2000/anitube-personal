@@ -1,4 +1,5 @@
-import { fetchAnimeMetadata } from '../anitube/fetch';
+import { fetchAnimeMetadata, fetchMyListPage } from '../anitube/fetch';
+import { LIST_DEFS, normalizeUsername } from '../anitube/lists';
 import {
   fetchAiringScheduleSafe,
   matchScheduleToTitles,
@@ -8,19 +9,43 @@ import {
 } from '../anihub/schedule';
 import {
   applyEpisodeUpdate,
+  getSetting,
   healPlaceholderTitles,
   listTitles,
+  markFullCheck,
+  parseGenres,
   replaceSimilar,
   setSetting,
   setTitleStatus,
   upsertTitleFromParsed,
 } from '../db/database';
 import type { TitleRow, TitleStatus } from '../db/types';
+import { collectListCards, planUpdateChecks, type ListCard } from './listCheck';
 import { notifyUpdates, scheduleAiringReminders } from './notifications';
 import { queueTitleForSite, syncToSite } from './siteSync';
 
 /** Lists whose titles we poll for new episodes. */
 const ACTIVE_STATUSES = new Set<TitleStatus>(['watching', 'planned', 'ongoing', 'on_hold']);
+
+/** The same lists on AniTube (/mylists/<nick>/<path>/). */
+const ACTIVE_LIST_PATHS = LIST_DEFS.filter((d) => ACTIVE_STATUSES.has(d.status)).map((d) => d.path);
+
+/** Titles per scan that get their own page even though a list page covered them. */
+const FULL_REFRESH_PER_SCAN = 6;
+
+/** Episode counts from the user's AniTube list pages; empty without a nick or login. */
+async function collectActiveListCards(): Promise<Map<string, ListCard>> {
+  try {
+    const username = normalizeUsername((await getSetting('anitube_username')) ?? '');
+    if (!username) return new Map();
+    return await collectListCards(
+      (path, page) => fetchMyListPage(username, path, page),
+      ACTIVE_LIST_PATHS,
+    );
+  } catch {
+    return new Map();
+  }
+}
 
 export type UpdateResult = {
   checked: number;
@@ -111,13 +136,46 @@ export async function checkAllTitlesForUpdates(options?: {
       }
 
       const result: UpdateResult = { checked: 0, updated: [], errors: [] };
-      emitProgress({ done: 0, total: titles.length });
+      const report = () =>
+        emitProgress({ done: result.checked + result.errors.length, total: titles.length });
 
+      // List pages first: a few requests cover a whole list; the rest get their own page.
+      const cards = titles.length ? await collectActiveListCards() : new Map<string, ListCard>();
+      const plan = planUpdateChecks(titles, cards, FULL_REFRESH_PER_SCAN);
+      report();
+
+      for (const { row, card } of plan.fromList) {
+        try {
+          const previous = row.episodes_current;
+          const { increased, title } = await applyEpisodeUpdate(
+            row.id,
+            card.episodesCurrent,
+            card.episodesTotal,
+            row.name,
+            row.poster_url,
+            parseGenres(row),
+            row.news_id ?? card.newsId,
+          );
+          result.checked += 1;
+          if (increased) {
+            result.updated.push({ title, previous, current: title.episodes_current });
+          }
+        } catch (error) {
+          result.errors.push({
+            url: row.anitube_url,
+            name: row.name,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      report();
+
+      const fullTitles = plan.fullFetch;
       let index = 0;
       async function worker() {
-        while (index < titles.length) {
+        while (index < fullTitles.length) {
           const currentIndex = index++;
-          const row = titles[currentIndex];
+          const row = fullTitles[currentIndex];
           try {
             const parsed = await fetchAnimeMetadata(row.anitube_url);
             const previous = row.episodes_current;
@@ -131,6 +189,7 @@ export async function checkAllTitlesForUpdates(options?: {
               parsed.newsId,
             );
             await replaceSimilar(row.id, parsed.similar);
+            await markFullCheck(row.id);
             result.checked += 1;
             if (increased) {
               result.updated.push({
@@ -146,12 +205,12 @@ export async function checkAllTitlesForUpdates(options?: {
               message: error instanceof Error ? error.message : String(error),
             });
           }
-          emitProgress({ done: result.checked + result.errors.length, total: titles.length });
+          report();
         }
       }
 
       await Promise.all(
-        Array.from({ length: Math.min(concurrency, titles.length || 1) }, () =>
+        Array.from({ length: Math.min(concurrency, fullTitles.length || 1) }, () =>
           worker(),
         ),
       );
