@@ -24,7 +24,17 @@ export function BottomSheet({ visible, title, onClose, children, footer }: Props
         accessibilityRole="button"
         accessibilityLabel="Закрити"
       />
-      <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]}>
+      <View
+        style={[
+          styles.sheet,
+          {
+            paddingBottom: spacing.lg + insets.bottom,
+            // The navigation bar is at the side in landscape.
+            paddingLeft: spacing.lg + insets.left,
+            paddingRight: spacing.lg + insets.right,
+          },
+        ]}
+      >
         <Text style={styles.title} numberOfLines={2}>
           {title}
         </Text>

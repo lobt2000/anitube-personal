@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
   Pressable,
   StyleSheet,
   Text,
@@ -66,6 +67,8 @@ export function AddScreen() {
 
   const onSearch = async () => {
     if (searching || !query.trim()) return;
+    // The button leaves it open, over the results.
+    Keyboard.dismiss();
     setSearching(true);
     setMessage(null);
     try {

@@ -318,7 +318,6 @@ export const PLAYER_CONTROLS_JS = String.raw`
     'z-index:2147483647!important}' +
     'html.atp-full .playlists-iframe iframe{position:absolute!important;top:0!important;left:0!important;' +
     'width:100%!important;height:100%!important}';
-  var expandedFromY = 0;
   function expand(on) {
     var box = document.querySelector('.playlists-iframe');
     if (!box) return;
@@ -335,14 +334,14 @@ export const PLAYER_CONTROLS_JS = String.raw`
       for (var el = box.parentElement; el && el !== html; el = el.parentElement) {
         el.setAttribute('data-atp-up', '');
       }
-      expandedFromY = window.scrollY;
       html.classList.add('atp-full');
     } else {
       html.classList.remove('atp-full');
+      // Back to the video, wherever the page was before: it may still be playing.
       // Again after the app has turned the screen back to portrait.
       [0, 300, 1000].forEach(function (delay) {
         setTimeout(function () {
-          if (!html.classList.contains('atp-full')) window.scrollTo(0, expandedFromY);
+          if (!html.classList.contains('atp-full')) box.scrollIntoView({ block: 'center' });
         }, delay);
       });
     }

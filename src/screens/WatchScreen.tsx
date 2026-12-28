@@ -250,7 +250,15 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   ) : null;
 
   return (
-    <View style={[styles.container, !expanded && { paddingTop: insets.top }]}>
+    <View
+      style={[
+        styles.container,
+        expanded
+          ? // Clear of the navigation bar and the camera, or they cover the player's own buttons.
+            { paddingLeft: insets.left, paddingRight: insets.right, backgroundColor: '#000' }
+          : { paddingTop: insets.top },
+      ]}
+    >
       <StatusBar style="light" hidden={expanded} />
       <View style={[styles.topBar, expanded && styles.hidden]}>
         <Pressable onPress={onBack} hitSlop={12}>
