@@ -2,6 +2,13 @@ import * as SQLite from 'expo-sqlite';
 import { isPlaceholderTitle } from '../anitube/parser';
 import { parseJsonArray } from '../lib/json';
 import { orderByFor, sortByName, type ListSort } from '../lib/listSort';
+import type { ListFilter } from '../lib/listFilter';
+import {
+  CONTINUE_WHERE,
+  FILTER_COUNTS_SQL,
+  HISTORY_SQL,
+  RESTORE_HISTORY_SQL,
+} from './queries';
 import { SITE_SYNC_DDL } from './siteSyncQueue';
 import type {
   HistoryEvent,
@@ -26,6 +33,12 @@ const TITLE_MIGRATIONS: [string, string][] = [
   ['last_episode_at', 'TEXT'],
   // Last full page read by the update scan; list pages cover the rest (see listCheck).
   ['last_full_check_at', 'TEXT'],
+  // Dub and player last watched (tab labels) and how many episodes that dub has.
+  ['track_json', 'TEXT'],
+  ['dub_episodes', 'INTEGER NOT NULL DEFAULT 0'],
+  // Where the video was left.
+  ['play_episode', 'INTEGER NOT NULL DEFAULT 0'],
+  ['play_time', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 /** Anything that can run queries: the main connection or a transaction. */
@@ -338,6 +351,14 @@ export async function countTitles(): Promise<number> {
   return row?.count ?? 0;
 }
 
+/** How many titles each list filter shows. */
+export type FilterCounts = Partial<Record<ListFilter, number>> & { all: number };
+
+export async function countTitlesByFilter(): Promise<FilterCounts> {
+  const db = await getDb();
+  return (await db.getFirstAsync<FilterCounts>(FILTER_COUNTS_SQL)) ?? { all: 0 };
+}
+
 /** Replace stored "Озв+Суб" (and similar badges) with the catalog title. */
 export async function healPlaceholderTitles(): Promise<number> {
   const db = await getDb();
@@ -582,29 +603,28 @@ export async function addHistory(
   }
 }
 
-export type HistoryListItem = HistoryRow & {
-  name: string;
-  poster_url: string | null;
-  anitube_url: string;
-};
+/** A title with the time it was last opened. */
+export type HistoryListItem = TitleRow & { opened_at: string };
 
 export async function listHistory(limit = 100): Promise<HistoryListItem[]> {
   const db = await getDb();
-  // One row per title: its latest open/watch event (one pass, not a subquery per row).
-  return db.getAllAsync(
-    `SELECT h.id, h.title_id, h.event, h.at, h.note, t.name, t.poster_url, t.anitube_url
-     FROM (
-       SELECT *, ROW_NUMBER() OVER (
-         PARTITION BY title_id ORDER BY datetime(at) DESC, id DESC
-       ) AS rn
-       FROM history
-     ) h
-     JOIN titles t ON t.id = h.title_id
-     WHERE h.rn = 1
-     ORDER BY datetime(h.at) DESC
-     LIMIT ?`,
-    [limit],
-  );
+  return db.getAllAsync<HistoryListItem>(HISTORY_SQL, [limit]);
+}
+
+/** Take a title out of the history. Returns the removed rows, for restoreHistory. */
+export async function removeFromHistory(titleId: number): Promise<HistoryRow[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<HistoryRow>('SELECT * FROM history WHERE title_id = ?', [
+    titleId,
+  ]);
+  await db.runAsync('DELETE FROM history WHERE title_id = ?', [titleId]);
+  return rows;
+}
+
+/** Undo removeFromHistory (one statement, so all the rows come back or none). */
+export async function restoreHistory(rows: HistoryRow[]): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(RESTORE_HISTORY_SQL, [JSON.stringify(rows)]);
 }
 
 export async function listSimilarCached(): Promise<SimilarRow[]> {
@@ -674,6 +694,38 @@ export async function hideRecommendation(
   );
 }
 
+/** Undo hideRecommendation, including the «not interested» signal it left for the scoring. */
+export async function unhideRecommendation(url: string): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM recommendation_hidden WHERE anitube_url = ?', [url]);
+  await db.runAsync('DELETE FROM rec_feedback WHERE anitube_url = ? AND label = 0', [url]);
+}
+
+export async function countHiddenRecommendations(): Promise<number> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ count: number }>(
+    'SELECT COUNT(*) AS count FROM recommendation_hidden',
+  );
+  return row?.count ?? 0;
+}
+
+export type HiddenRecommendation = {
+  url: string;
+  name: string;
+  poster_url: string | null;
+  hidden_at: string;
+};
+
+export async function listHiddenRecommendations(): Promise<HiddenRecommendation[]> {
+  const db = await getDb();
+  return db.getAllAsync<HiddenRecommendation>(
+    `SELECT h.anitube_url AS url, COALESCE(h.name, c.name, h.anitube_url) AS name,
+            c.poster_url, h.hidden_at
+     FROM recommendation_hidden h LEFT JOIN catalog c ON c.anitube_url = h.anitube_url
+     ORDER BY h.hidden_at DESC`,
+  );
+}
+
 export async function listHiddenRecommendationUrls(): Promise<Set<string>> {
   const db = await getDb();
   const rows = await db.getAllAsync<{ anitube_url: string }>(
@@ -709,6 +761,56 @@ export async function setWatchedEpisode(id: number, episode: number): Promise<nu
   return row?.watched_episode ?? 0;
 }
 
+/** Remember where the video was left. */
+export async function savePlayPosition(id: number, episode: number, time: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE titles SET play_episode = ?, play_time = ? WHERE id = ?', [
+    episode,
+    time,
+    id,
+  ]);
+}
+
+/** Remember the dub being watched; `episodes` is what it has now, so only later ones are news. */
+export async function saveTrack(id: number, labels: string[], episodes: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE titles SET track_json = ?, dub_episodes = ? WHERE id = ?', [
+    JSON.stringify(labels),
+    episodes,
+    id,
+  ]);
+}
+
+/**
+ * Store how many episodes the title's dub has. True when it grew since the last known
+ * number; the title is NEW then. The first number after 0 (not known) is not news.
+ */
+export async function applyDubEpisodes(id: number, episodes: number): Promise<boolean> {
+  const db = await getDb();
+  const grown = await db.runAsync(
+    `UPDATE titles SET dub_episodes = ?, has_unread = 1
+     WHERE id = ? AND dub_episodes > 0 AND dub_episodes < ?`,
+    [episodes, id, episodes],
+  );
+  if (grown.changes > 0) return true;
+  await db.runAsync('UPDATE titles SET dub_episodes = ? WHERE id = ? AND dub_episodes = 0', [
+    episodes,
+    id,
+  ]);
+  return false;
+}
+
+/** The page no longer names the dub: stop looking for its episodes until it is watched again. */
+export async function forgetDubEpisodes(id: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE titles SET dub_episodes = 0 WHERE id = ?', [id]);
+}
+
+export async function setFavorite(id: number, favorite: boolean): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE titles SET is_favorite = ? WHERE id = ?', [favorite ? 1 : 0, id]);
+}
+
 export async function setNotifyMuted(id: number, muted: boolean): Promise<void> {
   const db = await getDb();
   await db.runAsync('UPDATE titles SET notify_muted = ? WHERE id = ?', [muted ? 1 : 0, id]);
@@ -727,9 +829,7 @@ export async function listContinueWatching(sort?: ListSort): Promise<TitleRow[]>
       : 'last_opened_at IS NULL, last_opened_at DESC, has_unread DESC, last_checked_at DESC';
   const rows = await db.getAllAsync<TitleRow>(
     `SELECT * FROM titles
-     WHERE status = 'watching'
-       AND episodes_current > watched_episode
-       AND (watched_episode > 0 OR last_opened_at IS NOT NULL OR has_unread = 1)
+     WHERE ${CONTINUE_WHERE}
      ORDER BY ${order}`,
   );
   return sort === 'name' ? sortByName(rows) : rows;

@@ -41,6 +41,7 @@ export async function loadAiringCalendar(trackedTitles: TitleRow[]): Promise<Cal
       slot,
       anitubeUrl: url,
       tracked: title != null,
+      titleId: title?.id ?? null,
       name: title?.name ?? slot.titleUkrainian ?? slot.titleOriginal ?? `AniHub #${slot.anihubId}`,
     };
   });

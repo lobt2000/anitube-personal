@@ -122,6 +122,14 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
     loadListUrl(listPageUrl(user, first.path, first.page), first.page, true);
   }, [username, loadListUrl]);
 
+  /** Close the AniTube window. Titles imported so far stay. */
+  const cancel = () => {
+    const wasImporting = phaseRef.current === 'importing';
+    jobsRef.current = [];
+    setPhaseSafe('idle');
+    setStatusText(wasImporting ? `Імпорт зупинено. Імпортовано записів: ${importedRef.current}` : null);
+  };
+
   const advanceOrFinish = useCallback(() => {
     jobsRef.current.shift();
     const next = jobsRef.current[0];
@@ -273,6 +281,8 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
       }
       importedRef.current += added;
       setImported(importedRef.current);
+      // Stopped (or started over) while this page was being saved.
+      if (phaseRef.current !== 'importing' || jobsRef.current[0] !== job) return;
 
       const reachedEndByCount =
         !!job.totalCount && job.seenUrls.size >= job.totalCount;
@@ -354,6 +364,7 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
     debug: lastDebug,
     startImport,
     startLogin,
+    cancel,
     webView,
   };
 }

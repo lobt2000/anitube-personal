@@ -1,3 +1,5 @@
+import type { DubCount } from '../lib/tracks';
+
 export type TitleStatus =
   | 'watching'
   | 'planned'
@@ -32,6 +34,13 @@ export interface TitleRow {
   last_episode_at: string | null;
   /** Last time the update scan read the title's own page (not just a list page). */
   last_full_check_at: string | null;
+  /** The dub and player last watched, as the site's tab labels (JSON; see lib/tracks). */
+  track_json: string | null;
+  /** Episodes that dub has; 0 = not known. */
+  dub_episodes: number;
+  /** Where the video was left: episode, second. */
+  play_episode: number;
+  play_time: number;
 }
 
 export interface HistoryRow {
@@ -58,6 +67,8 @@ export interface ParsedAnime {
   genres: string[];
   episodesCurrent: number;
   episodesTotal: number | null;
+  /** Episodes per dub team, when the page says. */
+  dubs: DubCount[];
   similar: { url: string; name: string; posterUrl: string | null }[];
 }
 

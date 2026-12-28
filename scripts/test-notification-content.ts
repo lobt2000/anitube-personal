@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { buildUpdateNotificationContent } from '../src/services/notificationContent';
+import { buildUpdateNotificationContent, mergeNotices } from '../src/services/notificationContent';
 
 assert.equal(buildUpdateNotificationContent([]), null);
 
@@ -25,5 +25,34 @@ const two = buildUpdateNotificationContent([
   { name: 'B', episodesCurrent: 2 },
 ]);
 assert.equal(two?.body, '2 тайтли оновлено · A, B');
+
+// A new episode in the user's dub says so; with a new episode of the title it is one notice
+assert.deepEqual(
+  buildUpdateNotificationContent([
+    { name: 'A', episodesCurrent: 8, dub: { team: 'Glass Moon', episodes: 7 } },
+  ]),
+  {
+    title: 'Нова серія у твоїй озвучці',
+    body: 'A: серія 7 · Glass Moon',
+    data: { count: 1, names: ['A'] },
+  },
+);
+assert.deepEqual(
+  mergeNotices(
+    [
+      { id: 1, name: 'A', episodesCurrent: 8 },
+      { id: 2, name: 'A', episodesCurrent: 3 },
+    ],
+    [
+      { id: 1, name: 'A', team: '4UA', episodes: 7 },
+      { id: 3, name: 'C', team: 'Inari', episodes: 2 },
+    ],
+  ),
+  [
+    { name: 'A', episodesCurrent: 8, dub: { team: '4UA', episodes: 7 } },
+    { name: 'A', episodesCurrent: 3 },
+    { name: 'C', episodesCurrent: 2, dub: { team: 'Inari', episodes: 2 } },
+  ],
+);
 
 console.log('notificationContent tests passed');

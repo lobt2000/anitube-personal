@@ -3,6 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { getDb, getUsername, parseGenres, saveUsername, withTransaction } from '../db/database';
 import type { TitleRow } from '../db/types';
+import { parseLabels } from '../lib/tracks';
 import {
   BACKUP_APP,
   BACKUP_VERSION,
@@ -41,6 +42,7 @@ export async function buildBackup(): Promise<BackupFile> {
       watchedEpisode: t.watched_episode ?? 0,
       notifyMuted: t.notify_muted === 1,
       genres: parseGenres(t),
+      track: parseLabels(t.track_json),
     })),
     history,
     hidden,
@@ -90,13 +92,14 @@ export async function restoreBackup(backup: BackupFile): Promise<RestoreResult> 
         `INSERT INTO titles (
            anitube_url, name, poster_url, genres_json, episodes_current, episodes_total,
            last_notified_episodes, last_seen_episodes, status, is_favorite, has_unread,
-           created_at, watched_episode, notify_muted
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+           created_at, watched_episode, notify_muted, track_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
          ON CONFLICT(anitube_url) DO UPDATE SET
            status = excluded.status,
            is_favorite = excluded.is_favorite,
            notify_muted = excluded.notify_muted,
            watched_episode = MAX(titles.watched_episode, excluded.watched_episode),
+           track_json = COALESCE(titles.track_json, excluded.track_json),
            poster_url = COALESCE(titles.poster_url, excluded.poster_url),
            genres_json = CASE WHEN titles.genres_json = '[]' THEN excluded.genres_json ELSE titles.genres_json END`,
         [
@@ -113,6 +116,7 @@ export async function restoreBackup(backup: BackupFile): Promise<RestoreResult> 
           now,
           t.watchedEpisode,
           t.notifyMuted ? 1 : 0,
+          t.track ? JSON.stringify(t.track) : null,
         ],
       );
     }

@@ -118,7 +118,7 @@ export function CalendarScreen() {
           return (
             <Pressable
               disabled={!url}
-              onPress={() => url && openWatch({ titleId: null, url, name: item.name })}
+              onPress={() => url && openWatch({ titleId: item.titleId, url, name: item.name })}
               style={({ pressed }) => [styles.row, pressed && styles.pressed]}
             >
               <Text style={[styles.time, aired && styles.muted]}>{timeOf(item.slot.airingAtMs)}</Text>

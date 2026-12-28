@@ -7,13 +7,15 @@ Not for Play Store. Sideload only.
 ## Features
 
 - Lists with NEW badge, episode progress and a «Продовжити» (continue watching) view
-- Long-press a title: status, progress, mute notifications, delete
-- Add by AniTube URL or site search; import your AniTube lists (nickname or profile link)
+- Long-press a title (list or history): status, progress, ★, mute notifications, delete
+- Add by AniTube URL or site search, picking the list; import your AniTube lists (nickname or profile link)
 - Pull-to-refresh + startup update check; best-effort background checks (`expo-background-task`)
-- Local notifications on new episodes (per-title mute) + AniHub airing reminders
+- Local notifications on new episodes, and on new episodes in the dub you watch (per-title mute) + AniHub airing reminders
 - «Розклад»: airing calendar for the next two weeks (AniHub)
-- Watch via WebView (site player), with an episode stepper
-- History + «Для вас» recommendations
+- Watch via WebView (site player), with an episode stepper and a player bar: ±10 s, skip the opening, speed that
+  stays for every episode, sleep timer, dub and episode picker, full screen with these buttons on top. Ads are left alone
+- New titles open in your usual dub; history shows where you stopped («серія 5 · 12:40»)
+- History by day (clock button on the list) + «Для вас» recommendations; hidden ones can be brought back
 - Backup / restore of lists, progress and history as JSON (Акаунт)
 
 ## Recommendations («Для вас»)
@@ -108,4 +110,6 @@ AniTube's admins allow this app on these conditions. Keep them when changing the
 ## Notes
 
 - Metadata only is fetched for tracking; playback stays on AniTube pages.
+- The player bar talks to AniTube's players (Ashdi, Tortuga, Moon, Fenix) with the same `postMessage` commands the
+  site uses (`src/anitube/playerControls.ts`). If a player changes them, its buttons stop working, not the video.
 - Background updates depend on Android battery optimizations — pull-to-refresh is the reliable path.

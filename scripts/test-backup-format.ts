@@ -11,7 +11,7 @@ const parsed = parseBackup(
     version: 1,
     username: 'My_Nick',
     titles: [
-      { url: 'https://anitube.in.ua/1-a.html', name: 'A', status: 'planned', favorite: true, watchedEpisode: 3, genres: ['x', 5] },
+      { url: 'https://anitube.in.ua/1-a.html', name: 'A', status: 'planned', favorite: true, watchedEpisode: 3, genres: ['x', 5], track: ['ОЗВУЧЕННЯ', 7, '4UA'] },
       { url: 'https://evil.example/2-b.html', name: 'B' }, // foreign URL dropped
       { url: 'https://anitube.in.ua/3-c.html', name: 'C', status: 'bogus', watchedEpisode: -4 },
       { name: 'no url' },
@@ -42,6 +42,8 @@ assert.equal(statusOf('ongoing'), 'watching', 'legacy ongoing → watching');
 assert.equal(statusOf('finished'), 'completed', 'legacy finished → completed');
 assert.equal(statusOf('toString'), 'watching', 'prototype keys are not statuses');
 assert.equal(statusOf('on_hold'), 'on_hold');
+assert.deepEqual(parsed.titles[0].track, ['ОЗВУЧЕННЯ', '4UA']);
+assert.equal(parsed.titles[1].track, null, 'older backups have no dub');
 assert.equal(parsed.history.length, 1, 'invalid dates dropped');
 assert.equal(parsed.hidden.length, 1);
 assert.equal(backupFileName(new Date('2026-12-23T09:00:00Z')), 'anitube-backup-2026-12-23.json');

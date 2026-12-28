@@ -1,5 +1,6 @@
 /** Backup JSON format + validation. Pure (no RN imports) for unit tests. */
 import type { TitleStatus } from '../db/types';
+import { parseLabels } from '../lib/tracks';
 
 export const BACKUP_APP = 'anitube-personal';
 export const BACKUP_VERSION = 1;
@@ -15,6 +16,8 @@ export type BackupTitle = {
   watchedEpisode: number;
   notifyMuted: boolean;
   genres: string[];
+  /** Dub and player last watched (tab labels); older backups have none. */
+  track: string[] | null;
 };
 
 export type BackupFile = {
@@ -72,6 +75,7 @@ export function parseBackup(text: string): BackupFile {
       watchedEpisode: Math.max(0, num(r.watchedEpisode, 0)),
       notifyMuted: r.notifyMuted === true,
       genres: Array.isArray(r.genres) ? r.genres.filter((g) => typeof g === 'string') : [],
+      track: parseLabels(JSON.stringify(r.track ?? null)),
     });
   }
 

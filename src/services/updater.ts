@@ -8,7 +8,9 @@ import {
   type TrackedAiring,
 } from '../anihub/schedule';
 import {
+  applyDubEpisodes,
   applyEpisodeUpdate,
+  forgetDubEpisodes,
   getSetting,
   getUsername,
   healPlaceholderTitles,
@@ -19,9 +21,11 @@ import {
   setTitleStatus,
   upsertTitleFromParsed,
 } from '../db/database';
-import type { TitleRow, TitleStatus } from '../db/types';
+import type { ParsedAnime, TitleRow, TitleStatus } from '../db/types';
 import { errorMessage } from '../lib/errorMessage';
+import { dubEpisodes, parseLabels, teamOf } from '../lib/tracks';
 import { collectListCards, planUpdateChecks, wronglyCompleted, type ListCard } from './listCheck';
+import { mergeNotices } from './notificationContent';
 import { notifyUpdates, scheduleAiringReminders } from './notifications';
 import { getSiteSyncState, queueTitleForSite, syncToSite } from './siteSync';
 
@@ -57,6 +61,25 @@ async function restoreWronglyCompleted(
 /** Titles per scan that get their own page even though a list page covered them. */
 const FULL_REFRESH_PER_SCAN = 6;
 
+/** More of them for titles whose dub is behind (each costs a request, one per 2 s). */
+const DUB_CHECKS_PER_SCAN = 10;
+
+/** A new episode in the dub the user watches this title in. */
+export type DubUpdate = { title: TitleRow; team: string; episodes: number };
+
+async function checkDub(title: TitleRow, parsed: ParsedAnime): Promise<DubUpdate | null> {
+  const labels = parseLabels(title.track_json);
+  const team = labels && teamOf(labels);
+  // No «Додано» line at all may be a changed page, not a gone dub.
+  if (!team || !parsed.dubs.length) return null;
+  const episodes = dubEpisodes(parsed.dubs, labels);
+  if (episodes == null) {
+    await forgetDubEpisodes(title.id);
+    return null;
+  }
+  return (await applyDubEpisodes(title.id, episodes)) ? { title, team, episodes } : null;
+}
+
 /** Episode counts from the user's AniTube list pages; empty without a nick or login. */
 async function collectActiveListCards(): Promise<Map<string, ListCard>> {
   try {
@@ -74,6 +97,7 @@ async function collectActiveListCards(): Promise<Map<string, ListCard>> {
 export type UpdateResult = {
   checked: number;
   updated: { title: TitleRow; previous: number; current: number }[];
+  dubs: DubUpdate[];
   errors: { url: string; name: string; message: string }[];
 };
 
@@ -81,7 +105,14 @@ export async function addTitleByUrl(
   url: string,
   options?: { status?: TitleStatus },
 ): Promise<TitleRow> {
-  const parsed = await fetchAnimeMetadata(url);
+  return addParsedTitle(await fetchAnimeMetadata(url), options);
+}
+
+/** Same, for a title page that was already read. */
+export async function addParsedTitle(
+  parsed: ParsedAnime,
+  options?: { status?: TitleStatus },
+): Promise<TitleRow> {
   let title = await upsertTitleFromParsed(parsed);
   if (options?.status) {
     if (options.status !== title.status) {
@@ -169,7 +200,7 @@ export async function checkAllTitlesForUpdates(options?: {
         // Schema/API issues must not block AniTube list updates.
       }
 
-      const result: UpdateResult = { checked: 0, updated: [], errors: [] };
+      const result: UpdateResult = { checked: 0, updated: [], dubs: [], errors: [] };
       const report = () =>
         emitProgress({ done: result.checked + result.errors.length, total: titles.length });
       /** Count one title's check; a failure is recorded, not thrown. */
@@ -185,7 +216,7 @@ export async function checkAllTitlesForUpdates(options?: {
         }
       };
 
-      const plan = planUpdateChecks(titles, cards, FULL_REFRESH_PER_SCAN);
+      const plan = planUpdateChecks(titles, cards, FULL_REFRESH_PER_SCAN, DUB_CHECKS_PER_SCAN);
       report();
 
       for (const { row, card } of plan.fromList) {
@@ -214,6 +245,8 @@ export async function checkAllTitlesForUpdates(options?: {
           });
           await replaceSimilar(row.id, parsed.similar);
           await markFullCheck(row.id);
+          const dub = await checkDub(row, parsed);
+          if (dub) result.dubs.push(dub);
           return outcome;
         });
         report();
@@ -242,13 +275,21 @@ export async function checkAllTitlesForUpdates(options?: {
       }
 
       // Muted titles are still checked (NEW badge) but never notify.
-      const audible = result.updated.filter((u) => !u.title.notify_muted);
-      if (wantNotify && audible.length > 0) {
+      if (wantNotify) {
         await notifyUpdates(
-          audible.map((u) => ({
-            name: u.title.name,
-            episodesCurrent: u.current,
-          })),
+          mergeNotices(
+            result.updated
+              .filter((u) => !u.title.notify_muted)
+              .map((u) => ({ id: u.title.id, name: u.title.name, episodesCurrent: u.current })),
+            result.dubs
+              .filter((d) => !d.title.notify_muted)
+              .map((d) => ({
+                id: d.title.id,
+                name: d.title.name,
+                team: d.team,
+                episodes: d.episodes,
+              })),
+          ),
         );
       }
 

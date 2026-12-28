@@ -1,7 +1,9 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -28,7 +30,7 @@ function siteSyncLabel(state: SiteSyncState): string {
   if (state.pending === 0) return 'Зміни списків з додатка вже на AniTube.';
   const waiting = `Чекають надсилання: ${state.pending}.`;
   if (state.lastError && isAuthMessage(state.lastError)) {
-    return `${waiting} Увійдіть на AniTube кнопкою вище.`;
+    return `${waiting} Увійдіть на AniTube.`;
   }
   if (state.lastError) {
     const short = state.lastError.length > 80 ? `${state.lastError.slice(0, 80)}…` : state.lastError;
@@ -43,10 +45,10 @@ export function AccountScreen() {
     setUsername,
     phase,
     statusText,
-    imported,
     debug,
     startImport,
     startLogin,
+    cancel,
     webView,
   } = useListImport({
     onFinished: (n) => {
@@ -80,15 +82,16 @@ export function AccountScreen() {
 
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [catalogInfo, setCatalogInfo] = useState<string | null>(null);
+  const [backupInfo, setBackupInfo] = useState<string | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const refreshCatalogInfo = useCallback(async () => {
     const meta = await getCatalogMeta();
     setCatalogInfo(
-      `Каталог: ${meta.entry_count} тайтлів` +
-        (meta.max_page ? `, max стор. ${meta.max_page}` : '') +
+      `Тайтлів: ${meta.entry_count}` +
         (meta.last_incremental_at
-          ? `, sync ${new Date(meta.last_incremental_at).toLocaleString('uk-UA')}`
-          : ''),
+          ? `, оновлено ${new Date(meta.last_incremental_at).toLocaleDateString('uk-UA')}.`
+          : '.'),
     );
   }, []);
 
@@ -120,14 +123,14 @@ export function AccountScreen() {
         onProgress: (p) => setCatalogInfo(p.message),
       });
       setCatalogInfo(
-        `Каталог оновлено: +${result.inserted} нових, ~${result.changed} змін, сторінок ${result.pagesFetched}, всього ${result.entryCount}`,
+        `Оновлено: нових ${result.inserted}, змінених ${result.changed}, усього ${result.entryCount}.`,
       );
     });
 
   const runBackupExport = () =>
     runBusy('Резервна копія', async () => {
       const { titles } = await exportBackup();
-      setCatalogInfo(`Резервну копію створено: ${titles} тайтлів`);
+      setBackupInfo(`Копію створено. Тайтлів: ${titles}`);
     });
 
   const runBackupImport = () => {
@@ -162,103 +165,85 @@ export function AccountScreen() {
       await refreshCatalogInfo();
     });
 
+  const importing = phase === 'importing';
+
+  // Signing in or importing: AniTube's page gets the whole screen.
+  if (webView) {
+    return (
+      <View style={styles.webContainer}>
+        <View style={styles.webHeader}>
+          <Text style={[styles.status, styles.webStatus]}>{statusText}</Text>
+          {importing ? <ActivityIndicator color={colors.accent} /> : null}
+          <Pressable onPress={cancel} accessibilityRole="button" hitSlop={12}>
+            <Text style={styles.close}>{importing ? 'Зупинити' : 'Закрити'}</Text>
+          </Pressable>
+        </View>
+        {webView}
+      </View>
+    );
+  }
+
   return (
-    <View style={styles.container}>
-      {webView ? null : (
-        <Pressable
-          style={styles.historyRow}
-          onPress={() => router.push('/history')}
-          accessibilityRole="button"
-        >
-          <Text style={styles.historyRowText}>Історія переглядів ›</Text>
-        </Pressable>
-      )}
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Pressable
+        style={styles.linkRow}
+        onPress={() => router.push('/history')}
+        accessibilityRole="button"
+      >
+        <Text style={styles.linkRowText}>Історія переглядів ›</Text>
+      </Pressable>
 
-      <Text style={styles.hint}>
-        Увійдіть на AniTube у вікні нижче, переконайтесь що нік правильний, потім «Імпортувати
-        списки». Імпорт читає всі сторінки: Переглядаю / Заплановано / Переглянуто / Відкладено /
-        Покинуто / Улюблені.
-      </Text>
-
-      <Text style={styles.label}>Нік AniTube</Text>
+      <Text style={styles.heading}>Списки AniTube</Text>
+      <Text style={styles.hint}>Увійдіть на AniTube, перевірте нік та імпортуйте свої списки.</Text>
       <TextInput
         value={username}
         onChangeText={setUsername}
         autoCapitalize="none"
         autoCorrect={false}
         placeholder="нік або посилання на профіль"
+        accessibilityLabel="Нік AniTube"
         placeholderTextColor={colors.textMuted}
         style={styles.input}
       />
-
       <View style={styles.row}>
-        <Pressable style={styles.button} onPress={startLogin}>
+        <Pressable style={styles.button} onPress={startLogin} accessibilityRole="button">
           <Text style={styles.buttonText}>Увійти на AniTube</Text>
         </Pressable>
         <Pressable
-          style={[styles.button, styles.secondary, phase === 'importing' && styles.disabled]}
-          disabled={phase === 'importing'}
+          style={[styles.button, styles.secondary]}
           onPress={startImport}
+          accessibilityRole="button"
         >
           <Text style={styles.buttonText}>Імпортувати списки</Text>
         </Pressable>
       </View>
-
       {statusText ? <Text style={styles.status}>{statusText}</Text> : null}
-      {debug ? <Text style={styles.debug}>{debug}</Text> : null}
-      {imported > 0 ? <Text style={styles.status}>У БД додано/оновлено: {imported}</Text> : null}
-      {phase === 'importing' ? (
-        <ActivityIndicator color={colors.accent} style={{ marginVertical: spacing.sm }} />
+      {siteSync ? <Text style={styles.hint}>{siteSyncLabel(siteSync)}</Text> : null}
+      {siteSync && siteSync.pending > 0 ? (
+        <View style={styles.row}>
+          <Pressable
+            style={[styles.button, styles.secondary, siteSyncBusy && styles.disabled]}
+            disabled={siteSyncBusy}
+            onPress={() => void sendSiteSyncNow()}
+            accessibilityRole="button"
+          >
+            <Text style={styles.buttonText}>{siteSyncBusy ? 'Надсилаю…' : 'Надіслати зараз'}</Text>
+          </Pressable>
+        </View>
       ) : null}
 
-      {siteSync ? (
-        <>
-          <Text style={[styles.label, { marginTop: spacing.md }]}>Синхронізація з AniTube</Text>
-          <Text style={styles.debug}>{siteSyncLabel(siteSync)}</Text>
-          {siteSync.pending > 0 ? (
-            <View style={styles.row}>
-              <Pressable
-                style={[styles.button, styles.secondary, siteSyncBusy && styles.disabled]}
-                disabled={siteSyncBusy}
-                onPress={() => void sendSiteSyncNow()}
-                accessibilityRole="button"
-              >
-                <Text style={styles.buttonText}>
-                  {siteSyncBusy ? 'Надсилаю…' : 'Надіслати зараз'}
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </>
-      ) : null}
-
-      <Text style={[styles.label, { marginTop: spacing.md }]}>Каталог AniTube (для рекомендацій)</Text>
-      {catalogInfo ? <Text style={styles.debug}>{catalogInfo}</Text> : null}
-      <View style={styles.row}>
-        <Pressable
-          style={[styles.button, styles.secondary, catalogBusy && styles.disabled]}
-          disabled={catalogBusy}
-          onPress={() => void runCatalogSync()}
-        >
-          <Text style={styles.buttonText}>
-            {catalogBusy ? 'Зачекайте…' : 'Оновити каталог'}
-          </Text>
-        </Pressable>
-        <Pressable
-          style={[styles.button, styles.secondary, catalogBusy && styles.disabled]}
-          disabled={catalogBusy}
-          onPress={() => void runWikiExport()}
-        >
-          <Text style={styles.buttonText}>Експорт wiki</Text>
-        </Pressable>
-      </View>
-
-      <Text style={styles.label}>Резервна копія списків (JSON)</Text>
+      <Text style={styles.heading}>Резервна копія</Text>
+      <Text style={styles.hint}>Списки, прогрес та історія в одному файлі.</Text>
       <View style={styles.row}>
         <Pressable
           style={[styles.button, styles.secondary, catalogBusy && styles.disabled]}
           disabled={catalogBusy}
           onPress={() => void runBackupExport()}
+          accessibilityRole="button"
         >
           <Text style={styles.buttonText}>Зберегти копію</Text>
         </Pressable>
@@ -266,18 +251,53 @@ export function AccountScreen() {
           style={[styles.button, styles.secondary, catalogBusy && styles.disabled]}
           disabled={catalogBusy}
           onPress={runBackupImport}
+          accessibilityRole="button"
         >
           <Text style={styles.buttonText}>Відновити</Text>
         </Pressable>
       </View>
+      {backupInfo ? <Text style={styles.status}>{backupInfo}</Text> : null}
 
-      {webView ?? (
-        <Text style={styles.footer}>
-          Після імпорту відкрийте «Список» і фільтр «Переглянуто» — має бути всі сторінки, не лише
-          11. «Для вас» будується з Переглядаю + Переглянуто.
-        </Text>
-      )}
-    </View>
+      <Pressable
+        style={[styles.linkRow, styles.advancedRow]}
+        onPress={() => setAdvancedOpen((open) => !open)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: advancedOpen }}
+      >
+        <Text style={styles.linkRowText}>Додатково</Text>
+        <Ionicons
+          name={advancedOpen ? 'chevron-up' : 'chevron-down'}
+          size={18}
+          color={colors.textMuted}
+        />
+      </Pressable>
+      {advancedOpen ? (
+        <>
+          <Text style={styles.hint}>
+            Каталог AniTube — основа рекомендацій «Для вас». {catalogInfo ?? ''}
+          </Text>
+          <View style={styles.row}>
+            <Pressable
+              style={[styles.button, styles.secondary, catalogBusy && styles.disabled]}
+              disabled={catalogBusy}
+              onPress={() => void runCatalogSync()}
+              accessibilityRole="button"
+            >
+              <Text style={styles.buttonText}>{catalogBusy ? 'Зачекайте…' : 'Оновити каталог'}</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.button, styles.secondary, catalogBusy && styles.disabled]}
+              disabled={catalogBusy}
+              onPress={() => void runWikiExport()}
+              accessibilityRole="button"
+            >
+              <Text style={styles.buttonText}>Експорт wiki</Text>
+            </Pressable>
+          </View>
+          {debug ? <Text style={styles.debug}>Останній імпорт: {debug}</Text> : null}
+        </>
+      ) : null}
+    </ScrollView>
   );
 }
 
@@ -285,31 +305,63 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.bg,
-    padding: spacing.lg,
   },
-  historyRow: {
+  content: {
+    padding: spacing.lg,
+    paddingBottom: spacing.xl,
+  },
+  webContainer: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm,
+  },
+  webHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: 44,
+  },
+  webStatus: {
+    flex: 1,
+    marginBottom: 0,
+  },
+  close: {
+    color: colors.text,
+    fontWeight: '700',
+  },
+  linkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     backgroundColor: colors.surface,
     borderColor: colors.border,
     borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: spacing.md,
     paddingVertical: 12,
-    marginBottom: spacing.md,
+    marginBottom: spacing.sm,
   },
-  historyRowText: {
+  advancedRow: {
+    marginTop: spacing.xl,
+  },
+  linkRowText: {
     color: colors.text,
     fontWeight: '700',
     fontSize: 13,
   },
+  heading: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '700',
+    marginTop: spacing.lg,
+    marginBottom: spacing.xs,
+  },
   hint: {
     color: colors.textMuted,
-    lineHeight: 20,
-    marginBottom: spacing.md,
-  },
-  label: {
-    color: colors.textMuted,
-    marginBottom: spacing.sm,
     fontSize: 13,
+    lineHeight: 19,
+    marginBottom: spacing.sm,
   },
   input: {
     backgroundColor: colors.surface,
@@ -353,10 +405,5 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     fontSize: 11,
     marginBottom: spacing.sm,
-  },
-  footer: {
-    color: colors.textMuted,
-    marginTop: spacing.lg,
-    lineHeight: 20,
   },
 });

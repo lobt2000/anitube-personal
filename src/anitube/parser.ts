@@ -4,6 +4,7 @@ import type {
   ParsedAnime,
   SearchResult,
 } from '../db/types';
+import type { DubCount } from '../lib/tracks';
 import { SITE_ORIGIN } from './constants';
 import { absolutizeUrl, decodeEntities, matchAll, matchFirst, stripTags } from './html';
 
@@ -150,6 +151,22 @@ export function normalizeAnimeUrl(input: string): string {
   return parsed.toString();
 }
 
+/**
+ * Episodes per team from the page's «Додано» line:
+ * "Додано 12 СУБ 9 ОЗВ (Рідний Голос) / 9 ОЗВ (FanVoxUA)".
+ */
+export function parseDubCounts(html: string): DubCount[] {
+  const note = matchFirst(html, /<div class="anp-added"[^>]*>([\s\S]*?)<\/div>/i);
+  if (!note) return [];
+  const counts: DubCount[] = [];
+  for (const m of stripTags(note).matchAll(/([^/()]*)\(([^)]+)\)/g)) {
+    const sub = Number(m[1].match(/(\d+)\s*СУБ/i)?.[1] ?? 0);
+    const dub = Number(m[1].match(/(\d+)\s*ОЗВ/i)?.[1] ?? 0);
+    if (sub || dub) counts.push({ team: m[2].trim(), sub, dub });
+  }
+  return counts;
+}
+
 export function parseAnimePage(html: string, pageUrl: string): ParsedAnime {
   const url = normalizeAnimeUrl(pageUrl);
   const ogTitle = matchFirst(html, /property="og:title"\s+content="([^"]+)"/i);
@@ -178,6 +195,7 @@ export function parseAnimePage(html: string, pageUrl: string): ParsedAnime {
     genres,
     episodesCurrent: episodes.current,
     episodesTotal: episodes.total,
+    dubs: parseDubCounts(html),
     similar,
   };
 }
