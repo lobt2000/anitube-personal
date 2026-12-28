@@ -63,7 +63,7 @@ function ActionPanel({
 /** Last measured row width: rows mounted later start with it (one render instead of two). */
 let lastRowWidth = 0;
 
-/** Swipe right for «+1», swipe left to mark as seen. A full swipe acts; there are no buttons. */
+/** Swipe right for «+1», swipe left to clear NEW (progress stays). A full swipe acts; there are no buttons. */
 export function SwipeableTitleRow({ title, children, onIncrement, onMarkSeen }: Props) {
   const ref = useRef<SwipeableMethods>(null);
   const increment = canIncrement(title);
@@ -74,7 +74,7 @@ export function SwipeableTitleRow({ title, children, onIncrement, onMarkSeen }: 
 
   const actions = [
     ...(increment ? [{ name: 'plusOne', label: '+1 серія' }] : []),
-    ...(markSeen ? [{ name: 'markSeen', label: 'Позначити переглянутим' }] : []),
+    ...(markSeen ? [{ name: 'markSeen', label: 'Прибрати позначку NEW' }] : []),
   ];
 
   const onAccessibilityAction = (event: AccessibilityActionEvent) => {
@@ -118,7 +118,7 @@ export function SwipeableTitleRow({ title, children, onIncrement, onMarkSeen }: 
           markSeen
             ? (progress) => (
                 <ActionPanel
-                  label="Переглянуто"
+                  label="Прибрати NEW"
                   progress={progress}
                   color={colors.accentSoft}
                   side="right"

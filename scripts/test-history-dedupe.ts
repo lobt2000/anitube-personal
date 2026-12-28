@@ -3,29 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-
-/** Mirrors listHistory SQL used by the app. */
-function listHistoryDeduped(
-  db: DatabaseSync,
-  limit = 100,
-): { id: number; title_id: number; at: string; name: string }[] {
-  // Keep in sync with listHistory() in src/db/database.ts
-  return db
-    .prepare(
-      `SELECT h.id, h.title_id, h.event, h.at, h.note, t.name, t.poster_url, t.anitube_url
-       FROM (
-         SELECT *, ROW_NUMBER() OVER (
-           PARTITION BY title_id ORDER BY datetime(at) DESC, id DESC
-         ) AS rn
-         FROM history
-       ) h
-       JOIN titles t ON t.id = h.title_id
-       WHERE h.rn = 1
-       ORDER BY datetime(h.at) DESC
-       LIMIT ?`,
-    )
-    .all(limit) as { id: number; title_id: number; at: string; name: string }[];
-}
+import { HISTORY_SQL, RESTORE_HISTORY_SQL } from '../src/db/queries';
 
 function main() {
   const db = new DatabaseSync(':memory:');
@@ -54,12 +32,20 @@ function main() {
       (2, 'opened', '2026-12-09T11:00:00.000Z');
   `);
 
-  const rows = listHistoryDeduped(db);
+  const rows = db.prepare(HISTORY_SQL).all(100) as { id: number; opened_at: string; name: string }[];
   assert.equal(rows.length, 2, 'one row per title');
-  assert.equal(rows[0].title_id, 2);
-  assert.equal(rows[0].at, '2026-12-09T11:00:00.000Z');
-  assert.equal(rows[1].title_id, 1);
-  assert.equal(rows[1].at, '2026-12-08T18:00:00.000Z');
+  assert.equal(rows[0].id, 2, 'the title id, not the history row id');
+  assert.equal(rows[0].opened_at, '2026-12-09T11:00:00.000Z');
+  assert.equal(rows[1].id, 1);
+  assert.equal(rows[1].opened_at, '2026-12-08T18:00:00.000Z');
+
+  // Removing a title from the history and undoing it brings back every row as it was.
+  const before = db.prepare('SELECT * FROM history ORDER BY id').all();
+  const removed = db.prepare('SELECT * FROM history WHERE title_id = 1').all();
+  db.exec('DELETE FROM history WHERE title_id = 1');
+  assert.equal(db.prepare(HISTORY_SQL).all(100).length, 1);
+  db.prepare(RESTORE_HISTORY_SQL).run(JSON.stringify(removed));
+  assert.deepEqual(db.prepare('SELECT * FROM history ORDER BY id').all(), before);
 
   console.log('ok: history dedupes to last open per title');
 }

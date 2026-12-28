@@ -1,5 +1,6 @@
 /** Pure grouping for the airing calendar (no RN imports, unit-tested). */
 import type { AniHubAiringSlot } from '../db/types';
+import { dayTitle, localDayKey } from '../lib/day';
 
 export type CalendarItem = {
   slot: AniHubAiringSlot;
@@ -7,27 +8,12 @@ export type CalendarItem = {
   anitubeUrl: string | null;
   /** Tracked in one of the user's lists. */
   tracked: boolean;
+  /** The tracked title's id, so the player keeps its progress and history. */
+  titleId: number | null;
   name: string;
 };
 
 export type CalendarDay = { key: string; title: string; data: CalendarItem[] };
-
-function localDayKey(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function dayTitle(ms: number, now: number): string {
-  const key = localDayKey(ms);
-  if (key === localDayKey(now)) return 'Сьогодні';
-  if (key === localDayKey(now + 86_400_000)) return 'Завтра';
-  const s = new Date(ms).toLocaleDateString('uk-UA', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-  });
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
 
 /**
  * Sort by air time and group by local calendar day. Slots that aired more than

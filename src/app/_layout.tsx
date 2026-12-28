@@ -40,6 +40,7 @@ function RootStack() {
           options={{ ...stackHeaderOptions, presentation: 'modal', title: 'Додати' }}
         />
         <Stack.Screen name="history" options={{ ...stackHeaderOptions, title: 'Історія' }} />
+        <Stack.Screen name="hidden" options={{ ...stackHeaderOptions, title: 'Приховане' }} />
       </Stack.Protected>
       <Stack.Protected guard={!onboarded}>
         <Stack.Screen name="welcome" options={{ gestureEnabled: false }} />

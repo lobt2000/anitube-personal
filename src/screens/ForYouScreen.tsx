@@ -1,20 +1,34 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { runAniHubMapBatch } from '../anihub/map';
+import { ActionToast } from '../components/ActionToast';
+import { EmptyState } from '../components/EmptyState';
 import { ListSeparator } from '../components/ListSeparator';
+import {
+  countRecFilters,
+  NO_REC_FILTERS,
+  RecFilterSheet,
+  type RecFilters,
+} from '../components/RecFilterSheet';
 import { SkeletonList } from '../components/SkeletonCard';
 import { TitleCard } from '../components/TitleCard';
-import { hideRecommendation } from '../db/database';
+import {
+  countHiddenRecommendations,
+  hideRecommendation,
+  unhideRecommendation,
+} from '../db/database';
+import { useToast } from '../hooks/useToast';
 import { compareUk } from '../lib/collate';
-import { errorMessage } from '../lib/errorMessage';
+import { describeSiteError, errorMessage } from '../lib/errorMessage';
 import { openWatch } from '../navigation/watch';
 import { ensureBundledCatalogImported } from '../services/catalogBootstrap';
 import { syncCatalogIncremental } from '../services/catalogSync';
@@ -28,7 +42,6 @@ import {
   recordRecFeedback,
   updateCachedRecommendations,
   warmMalRecommendations,
-  type HistorySourceStats,
   type Recommendation,
 } from '../services/recommendations';
 import { topByCount } from '../services/recommendationScoring';
@@ -36,47 +49,7 @@ import { addTitleByUrl } from '../services/updater';
 import { colors, spacing } from '../theme';
 
 const COLD_START_THRESHOLD = 3;
-const TOP_GENRE_CHIPS = 8;
-
-type CompletionFilter = 'all' | 'ongoing';
-
-function Chip({
-  label,
-  active,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={[styles.chip, active && styles.chipActive]}
-    >
-      <Text
-        style={[styles.chipText, active && styles.chipTextActive]}
-        numberOfLines={1}
-      >
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
-
-function formatBuiltAt(iso: string): string {
-  try {
-    const d = new Date(iso);
-    return d.toLocaleString('uk-UA', {
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return iso;
-  }
-}
+const TOP_GENRE_CHIPS = 16;
 
 export function ForYouScreen() {
   const aniHubBatchStarted = useRef(false);
@@ -84,37 +57,20 @@ export function ForYouScreen() {
   const [loading, setLoading] = useState(true);
   const [enriching, setEnriching] = useState(false);
   const [busyUrl, setBusyUrl] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
-  const [coldStart, setColdStart] = useState(false);
-  const [fromCache, setFromCache] = useState(false);
-  const [completionFilter, setCompletionFilter] = useState<CompletionFilter>('all');
-  const [genreFilter, setGenreFilter] = useState<string | null>(null);
-  const [typeFilter, setTypeFilter] = useState<string | null>(null);
+  /** What the running build is doing; null when it is done. */
+  const [progress, setProgress] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  /** Titles in the lists the recommendations are based on (null before the first count). */
+  const [tasteCount, setTasteCount] = useState<number | null>(null);
+  const [filters, setFilters] = useState<RecFilters>(NO_REC_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [hiddenCount, setHiddenCount] = useState(0);
+  const { toast, show, hide } = useToast();
 
   const itemsRef = useRef<Recommendation[]>([]);
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
-
-  const applyStatsBanner = useCallback(
-    (stats: HistorySourceStats, count: number, cachedAt?: string) => {
-      const tasteCount = stats.watching + stats.completed + stats.planned;
-      setColdStart(tasteCount < COLD_START_THRESHOLD);
-      const base = `Переглядаю ${stats.watching}, Переглянуто ${stats.completed}, Заплановано ${stats.planned} · показ ${count}`;
-      setInfo(cachedAt ? `${base} · з кешу (${formatBuiltAt(cachedAt)})` : base);
-    },
-    [],
-  );
-
-  const persistAndShow = useCallback(
-    async (recs: Recommendation[]) => {
-      setItems(recs);
-      setFromCache(false);
-      const stats = await updateCachedRecommendations(recs);
-      applyStatsBanner(stats, recs.length);
-    },
-    [applyStatsBanner],
-  );
 
   const startAniHubBatch = useCallback(() => {
     if (aniHubBatchStarted.current) return;
@@ -131,20 +87,18 @@ export function ForYouScreen() {
 
   const load = useCallback(async (forceRebuild: boolean) => {
     setLoading(true);
+    setError(null);
     try {
-      const boot = await ensureBundledCatalogImported();
-      if (boot.imported) setInfo(boot.reason);
+      await ensureBundledCatalogImported();
 
       const stats = await countHistorySources();
       const fingerprint = recommendationsFingerprint(stats);
-      applyStatsBanner(stats, 0);
+      setTasteCount(stats.watching + stats.completed + stats.planned);
 
       if (!forceRebuild) {
         const cached = await loadCachedRecommendations();
         if (cached && cached.fingerprint === fingerprint && cached.items.length > 0) {
           setItems(cached.items);
-          setFromCache(true);
-          applyStatsBanner(stats, cached.items.length, cached.builtAt);
           startAniHubBatch();
           return;
         }
@@ -152,50 +106,65 @@ export function ForYouScreen() {
 
       if (stats.catalog === 0 && (stats.watching > 0 || stats.completed > 0 || stats.planned > 0)) {
         setEnriching(true);
-        setInfo('Каталог порожній — підтягую перші сторінки AniTube…');
+        setProgress('Каталог порожній — підтягую перші сторінки AniTube…');
         await syncCatalogIncremental({
           maxPages: 8,
-          onProgress: (p) => setInfo(p.message),
+          onProgress: (p) => setProgress(p.message),
         });
         setEnriching(false);
       }
 
-      setInfo('Будую рекомендації з каталогу…');
+      setProgress('Будую рекомендації…');
       let recs = await buildRecommendations();
       setItems(recs);
 
       if (forceRebuild && (stats.watching > 0 || stats.completed > 0)) {
         setEnriching(true);
-        setInfo('Додатково пробую AniTube «Схоже»…');
+        setProgress('Перевіряю «Схоже аніме» на AniTube…');
         await enrichFromWatchHistory({
           maxWatching: 25,
           maxCompleted: 25,
           onProgress: (done, total, name) => {
-            setInfo(`Схоже (бонус): ${done}/${total} · ${name}`);
+            setProgress(`Схоже аніме: ${done} з ${total} · ${name}`);
           },
         });
         setEnriching(false);
         recs = await buildRecommendations();
       }
 
-      await persistAndShow(recs);
+      setItems(recs);
+      await updateCachedRecommendations(recs);
       startAniHubBatch();
-    } catch (error) {
-      setInfo(
-        error instanceof Error
-          ? `Помилка рекомендацій: ${error.message}`
-          : 'Помилка рекомендацій',
-      );
+    } catch (e) {
+      setError(describeSiteError(errorMessage(e)));
     } finally {
+      setProgress(null);
       setEnriching(false);
       setLoading(false);
     }
-  }, [startAniHubBatch, applyStatsBanner, persistAndShow]);
+  }, [startAniHubBatch]);
 
   useEffect(() => {
     const t = setTimeout(() => void load(false), 0);
     return () => clearTimeout(t);
   }, [load]);
+
+  // Back from «Приховане»: a restored title can return to the list, so rebuild it.
+  const hiddenRef = useRef<number | null>(null);
+  const refreshHidden = useCallback(async () => {
+    const before = hiddenRef.current;
+    const count = await countHiddenRecommendations();
+    hiddenRef.current = count;
+    setHiddenCount(count);
+    return before != null && count < before;
+  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      void refreshHidden()
+        .then((restored) => (restored ? load(false) : undefined))
+        .catch(() => undefined);
+    }, [refreshHidden, load]),
+  );
 
   const genreChips = useMemo(() => {
     const counts = new Map<string, number>();
@@ -217,19 +186,21 @@ export function ForYouScreen() {
 
   const filtered = useMemo(() => {
     return items.filter((item) => {
-      if (completionFilter === 'ongoing' && item.completion !== 'ongoing') return false;
-      if (genreFilter && !item.categories.includes(genreFilter)) return false;
-      if (typeFilter && item.animeType !== typeFilter) return false;
+      if (filters.ongoingOnly && item.completion !== 'ongoing') return false;
+      if (filters.genre && !item.categories.includes(filters.genre)) return false;
+      if (filters.type && item.animeType !== filters.type) return false;
       return true;
     });
-  }, [items, completionFilter, genreFilter, typeFilter]);
+  }, [items, filters]);
 
-  const removeFromList = async (url: string) => {
-    const next = itemsRef.current.filter((i) => i.url !== url);
+  const replaceItems = async (next: Recommendation[]) => {
     itemsRef.current = next;
     setItems(next);
     await updateCachedRecommendations(next);
   };
+
+  const removeFromList = (url: string) =>
+    replaceItems(itemsRef.current.filter((i) => i.url !== url));
 
   /** Preview only — do not add to any list. Use «В план» / «Дивлюсь» to track. */
   const openPreview = (item: Recommendation) => {
@@ -273,115 +244,123 @@ export function ForYouScreen() {
 
   const dismissItem = (item: Recommendation) =>
     runOnItem(item, async () => {
+      const index = itemsRef.current.findIndex((i) => i.url === item.url);
       await hideRecommendation(item.url, item.name);
-      void recordRecFeedback(item, 0).catch(() => undefined);
+      await recordRecFeedback(item, 0).catch(() => undefined);
       await removeFromList(item.url);
+      await refreshHidden();
+      show({
+        key: `hide-${item.url}`,
+        message: `«${item.name}» приховано`,
+        actionLabel: 'Скасувати',
+        onAction: () => void undoDismiss(item, index),
+      });
+    });
+
+  const undoDismiss = (item: Recommendation, index: number) =>
+    runOnItem(item, async () => {
+      await unhideRecommendation(item.url);
+      const next = itemsRef.current.filter((i) => i.url !== item.url);
+      next.splice(Math.max(0, index), 0, item);
+      await replaceItems(next);
+      await refreshHidden();
     });
 
   if (loading && items.length === 0) {
     return (
       <View style={styles.container}>
-        {info ? <Text style={styles.info}>{info}</Text> : null}
+        {progress ? <Text style={styles.info}>{progress}</Text> : null}
         <SkeletonList />
       </View>
     );
   }
 
+  const activeFilters = countRecFilters(filters);
+  const building = loading || enriching;
+
   return (
     <View style={styles.container}>
-      <Text style={styles.hint}>
-        Підбір за вашими списками та ★. Кеш відкриває швидко; «Перерахувати» оновлює з каталогу.
-      </Text>
-      {coldStart ? (
+      <View style={styles.toolbar}>
+        <Pressable
+          style={[styles.toolBtn, activeFilters > 0 && styles.toolBtnActive]}
+          onPress={() => setFiltersOpen(true)}
+          accessibilityRole="button"
+        >
+          <Ionicons name="options-outline" size={16} color={colors.text} />
+          <Text style={styles.toolText}>
+            {activeFilters ? `Фільтри · ${activeFilters}` : 'Фільтри'}
+          </Text>
+        </Pressable>
+        <Pressable
+          style={[styles.toolBtn, building && styles.disabled]}
+          disabled={building}
+          onPress={() => void load(true)}
+          accessibilityRole="button"
+        >
+          <Ionicons name="refresh" size={16} color={colors.text} />
+          <Text style={styles.toolText}>{building ? 'Оновлення…' : 'Оновити'}</Text>
+        </Pressable>
+        {hiddenCount ? (
+          <Pressable
+            style={[styles.toolBtn, styles.toolBtnEnd]}
+            onPress={() => router.push('/hidden')}
+            accessibilityRole="button"
+            accessibilityLabel={`Приховані рекомендації: ${hiddenCount}`}
+          >
+            <Ionicons name="eye-off-outline" size={16} color={colors.text} />
+            <Text style={styles.toolText}>{hiddenCount}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {progress ? (
+        <Text style={styles.info} numberOfLines={1}>
+          {progress}
+        </Text>
+      ) : null}
+      {error && items.length ? (
+        <Text style={styles.error}>Не вдалося оновити: {error}</Text>
+      ) : null}
+      {items.length && tasteCount != null && tasteCount < COLD_START_THRESHOLD ? (
         <Text style={styles.coldStart}>
           Мало записів у списках — імпортуйте більше на «Акаунт», щоб підбір став точнішим.
         </Text>
       ) : null}
-      {info ? <Text style={styles.info}>{info}</Text> : null}
-
-      <View style={styles.toolbar}>
-        <Pressable
-          style={[styles.refreshBtn, enriching && styles.disabled]}
-          disabled={enriching}
-          onPress={() => void load(true)}
-        >
-          <Text style={styles.refreshText}>
-            {enriching ? 'Оновлення…' : 'Перерахувати'}
-          </Text>
-        </Pressable>
-        {fromCache ? (
-          <Text style={styles.cacheBadge}>кеш</Text>
-        ) : null}
-      </View>
-
-      <View style={styles.filters}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chipRow}
-        >
-          <Chip
-            label="Усі"
-            active={completionFilter === 'all' && !genreFilter && !typeFilter}
-            onPress={() => {
-              setCompletionFilter('all');
-              setGenreFilter(null);
-              setTypeFilter(null);
-            }}
-          />
-          <Chip
-            label="Онґоїнґ"
-            active={completionFilter === 'ongoing'}
-            onPress={() =>
-              setCompletionFilter((prev) => (prev === 'ongoing' ? 'all' : 'ongoing'))
-            }
-          />
-        </ScrollView>
-        {genreChips.length ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipRow}
-          >
-            {genreChips.map((g) => (
-              <Chip
-                key={`g-${g}`}
-                label={g}
-                active={genreFilter === g}
-                onPress={() => setGenreFilter((prev) => (prev === g ? null : g))}
-              />
-            ))}
-          </ScrollView>
-        ) : null}
-        {typeChips.length ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipRow}
-          >
-            {typeChips.map((t) => (
-              <Chip
-                key={`t-${t}`}
-                label={t}
-                active={typeFilter === t}
-                onPress={() => setTypeFilter((prev) => (prev === t ? null : t))}
-              />
-            ))}
-          </ScrollView>
-        ) : null}
-      </View>
 
       <FlatList
         data={filtered}
         keyExtractor={(item) => item.url}
-        contentContainerStyle={filtered.length ? undefined : styles.emptyContainer}
+        contentContainerStyle={filtered.length ? styles.list : styles.emptyContainer}
         ItemSeparatorComponent={ListSeparator}
         ListEmptyComponent={
-          <Text style={styles.empty}>
-            {items.length
-              ? 'Немає збігів за фільтрами — скиньте чіпи або перерахуйте.'
-              : 'Спочатку імпортуйте списки на вкладці «Акаунт», потім натисніть «Перерахувати».'}
-          </Text>
+          items.length ? (
+            <EmptyState
+              icon="options-outline"
+              title="Немає збігів за фільтрами."
+              actions={[{ label: 'Скинути фільтри', onPress: () => setFilters(NO_REC_FILTERS) }]}
+            />
+          ) : error ? (
+            <EmptyState
+              icon="cloud-offline-outline"
+              title={`Не вдалося завантажити рекомендації: ${error}.`}
+              actions={[{ label: 'Спробувати ще', onPress: () => void load(false) }]}
+            />
+          ) : tasteCount === 0 ? (
+            <EmptyState
+              icon="sparkles-outline"
+              title="Рекомендації будуються з ваших списків, а вони поки порожні."
+              actions={[
+                { label: 'Імпортувати з AniTube', onPress: () => router.navigate('/account') },
+                { label: 'Додати тайтл', onPress: () => router.push('/add') },
+              ]}
+            />
+          ) : (
+            <EmptyState
+              icon="sparkles-outline"
+              title="Поки немає що порадити. Спробуйте оновити."
+              actions={[{ label: 'Оновити', onPress: () => void load(true) }]}
+            />
+          )
         }
         renderItem={({ item }) => {
           const busy = busyUrl === item.url;
@@ -421,6 +400,17 @@ export function ForYouScreen() {
           );
         }}
       />
+
+      <ActionToast toast={toast} onHide={hide} />
+      <RecFilterSheet
+        visible={filtersOpen}
+        value={filters}
+        genres={genreChips}
+        types={typeChips}
+        matches={filtered.length}
+        onChange={setFilters}
+        onClose={() => setFiltersOpen(false)}
+      />
     </View>
   );
 }
@@ -429,12 +419,8 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.bg,
-    padding: spacing.lg,
-  },
-  hint: {
-    color: colors.textMuted,
-    marginBottom: spacing.sm,
-    lineHeight: 20,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
   },
   coldStart: {
     color: colors.badge,
@@ -453,59 +439,36 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     marginBottom: spacing.sm,
   },
-  refreshBtn: {
-    alignSelf: 'flex-start',
-    backgroundColor: colors.accent,
-    borderRadius: 10,
+  toolBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 999,
     paddingHorizontal: 14,
     paddingVertical: 9,
   },
-  refreshText: {
-    color: colors.bg,
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  cacheBadge: {
-    color: colors.textMuted,
-    fontSize: 12,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-  },
-  disabled: {
-    opacity: 0.5,
-  },
-  filters: {
-    gap: spacing.sm,
-    marginBottom: spacing.md,
-  },
-  chipRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: 2,
-    paddingRight: spacing.sm,
-  },
-  chip: {
-    backgroundColor: colors.surface,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderWidth: 1,
-    borderColor: colors.border,
-    minHeight: 36,
-    justifyContent: 'center',
-  },
-  chipActive: {
+  toolBtnActive: {
     backgroundColor: colors.accentSoft,
     borderColor: colors.accent,
   },
-  chipText: {
-    color: colors.text,
-    fontSize: 13,
-    fontWeight: '600',
+  toolBtnEnd: {
+    marginLeft: 'auto',
   },
-  chipTextActive: {
+  toolText: {
     color: colors.text,
+    fontWeight: '600',
+    fontSize: 13,
+  },
+  error: {
+    color: colors.danger,
+    fontSize: 12,
+    marginBottom: spacing.sm,
+  },
+  disabled: {
+    opacity: 0.5,
   },
   cardBlock: {
     gap: spacing.xs,
@@ -534,13 +497,11 @@ const styles = StyleSheet.create({
   actionDismissText: {
     color: colors.danger,
   },
+  list: {
+    paddingBottom: spacing.xl,
+  },
   emptyContainer: {
     flexGrow: 1,
     justifyContent: 'center',
-  },
-  empty: {
-    color: colors.textMuted,
-    textAlign: 'center',
-    lineHeight: 22,
   },
 });

@@ -55,6 +55,14 @@ export async function collectListCards(
   return cards;
 }
 
+/**
+ * The dub the user watches is behind the title's released episodes, so its next one may
+ * be out by now. Only the title's own page says so: list pages count any team's episode.
+ */
+export function awaitsDub(row: TitleRow, released: number): boolean {
+  return row.track_json != null && row.dub_episodes > 0 && row.dub_episodes < released;
+}
+
 export type UpdatePlan = {
   /** Episode count already known from a list page. */
   fromList: { row: TitleRow; card: ListCard & { episodesCurrent: number } }[];
@@ -66,12 +74,14 @@ export type UpdatePlan = {
  * Split a scan: titles found on a list page take their count from it; the rest
  * get a full page. `fullRefreshBudget` titles from the list side also get a full
  * page each scan (oldest first), so «Схоже аніме», genres and posters stay fresh.
+ * On top of that go up to `dubBudget` titles whose dub is behind, oldest first as well.
  * Both parts keep the scan order.
  */
 export function planUpdateChecks(
   titles: TitleRow[],
   cards: Map<string, ListCard>,
   fullRefreshBudget: number,
+  dubBudget = 0,
 ): UpdatePlan {
   const usable = new Map<number, ListCard & { episodesCurrent: number }>();
   titles.forEach((row) => {
@@ -82,23 +92,25 @@ export function planUpdateChecks(
     }
   });
 
-  const refresh = new Set(
-    titles
-      .map((row, index) => ({ row, index }))
-      .filter(({ row }) => usable.has(row.id))
-      .sort((a, b) => {
-        const at = a.row.last_full_check_at;
-        const bt = b.row.last_full_check_at;
-        if (at !== bt) {
-          if (at == null) return -1;
-          if (bt == null) return 1;
-          return at < bt ? -1 : 1;
-        }
-        return a.index - b.index;
-      })
-      .slice(0, Math.max(0, fullRefreshBudget))
-      .map(({ row }) => row.id),
-  );
+  const oldestFirst = titles
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => usable.has(row.id))
+    .sort((a, b) => {
+      const at = a.row.last_full_check_at;
+      const bt = b.row.last_full_check_at;
+      if (at !== bt) {
+        if (at == null) return -1;
+        if (bt == null) return 1;
+        return at < bt ? -1 : 1;
+      }
+      return a.index - b.index;
+    })
+    .map(({ row }) => row);
+  const refresh = new Set(oldestFirst.slice(0, Math.max(0, fullRefreshBudget)).map((r) => r.id));
+  oldestFirst
+    .filter((r) => !refresh.has(r.id) && awaitsDub(r, usable.get(r.id)!.episodesCurrent))
+    .slice(0, Math.max(0, dubBudget))
+    .forEach((r) => refresh.add(r.id));
 
   const plan: UpdatePlan = { fromList: [], fullFetch: [] };
   for (const row of titles) {

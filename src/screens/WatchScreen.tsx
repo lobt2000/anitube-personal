@@ -1,5 +1,6 @@
-import { useKeepAwake } from 'expo-keep-awake';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as ScreenOrientation from 'expo-screen-orientation';
+import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -12,7 +13,12 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewNavigation } from 'react-native-webview';
+import { STATUS_LABELS } from '../anitube/lists';
+import { EpisodesSheet } from '../components/EpisodesSheet';
 import { EpisodeStepper } from '../components/EpisodeStepper';
+import { FullscreenControls } from '../components/FullscreenControls';
+import { OptionSheet } from '../components/OptionSheet';
+import { PlayerBar } from '../components/PlayerBar';
 import { addHistory, getTitleById, markTitleSeen, setWatchedEpisode } from '../db/database';
 import type { TitleRow } from '../db/types';
 import { USER_AGENT } from '../anitube/constants';
@@ -25,10 +31,20 @@ import {
   type WatchedMessage,
 } from '../anitube/playerBridge';
 import {
+  PLAYER_CONTROLS_JS,
+  parseControlsMessage,
+  playerCommand,
+} from '../anitube/playerControls';
+import { usePlayerControls } from '../hooks/usePlayerControls';
+import {
   describeHttpError,
   describeNetworkError,
   type LoadErrorInfo,
 } from '../lib/webLoadError';
+import { SLEEP_OPTIONS, SPEEDS, speedLabel } from '../lib/playerOptions';
+import { canFinish } from '../lib/progress';
+import { success } from '../services/haptics';
+import { changeTitleStatus } from '../services/siteSync';
 import { colors, spacing } from '../theme';
 
 /**
@@ -91,6 +107,23 @@ function useFullscreenOrientation() {
   }, []);
 }
 
+const KEEP_AWAKE_TAG = 'player';
+
+/** Keep the screen on, unless the video is known to stand still. */
+function useScreenOn(on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    void activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => undefined);
+    return () => {
+      void deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+    };
+  }, [on]);
+}
+
+const SPEED_OPTIONS = SPEEDS.map((value) => ({ value, label: speedLabel(value) }));
+
+type Sheet = 'speed' | 'sleep' | 'episodes';
+
 type Props = {
   titleId: number | null;
   url: string;
@@ -102,7 +135,10 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<LoadErrorInfo | null>(null);
-  const [title, setTitle] = useState<TitleRow | null>(null);
+  // Undefined while the row loads.
+  const [title, setTitle] = useState<TitleRow | null | undefined>(
+    titleId == null ? null : undefined,
+  );
   const webRef = useRef<InstanceType<typeof WebView> | null>(null);
   const canGoBackRef = useRef(false);
   /** Latest «watched» mark from the site's player (see PLAYER_BRIDGE_JS). */
@@ -110,6 +146,20 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   const appliedMark = useRef<WatchedMessage | null>(null);
   const fullscreenRef = useRef(false);
   const setFullscreenOrientation = useFullscreenOrientation();
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  /** The video over the whole screen with the app's buttons on top (not the player's own fullscreen). */
+  const [expanded, setExpanded] = useState(false);
+  const run = useCallback((script: string) => webRef.current?.injectJavaScript(script), []);
+  const player = usePlayerControls({ url, title, run });
+
+  const expand = useCallback(
+    (on: boolean) => {
+      setExpanded(on);
+      setFullscreenOrientation(on);
+      run(playerCommand('expand', on));
+    },
+    [run, setFullscreenOrientation],
+  );
 
   // The site's player marks an episode watched after 85% of it: move progress
   // forward to match. Waits for the title to load; each mark is applied once
@@ -125,9 +175,7 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
     );
   }, [title, siteMark]);
 
-  // The video plays inside a cross-origin iframe, so the app can't see play/pause:
-  // keep the screen on for as long as the player is open.
-  useKeepAwake(undefined, { suppressDeactivateWarnings: true });
+  useScreenOn(player.keepAwake);
   useHoldSiteRequestsWhileActive();
 
   const retry = () => {
@@ -150,6 +198,16 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
     };
   }, [titleId]);
 
+  /** «Не зараз» on the finished-series bar; it comes back the next time the title is opened. */
+  const [finishDismissed, setFinishDismissed] = useState(false);
+
+  const finishTitle = async () => {
+    if (!title) return;
+    await changeTitleStatus(title.id, 'completed');
+    success();
+    setTitle((current) => (current ? { ...current, status: 'completed' } : current));
+  };
+
   const changeEpisode = async (episode: number) => {
     if (!title) return;
     const saved = await setWatchedEpisode(title.id, episode);
@@ -165,6 +223,8 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
         webRef.current?.injectJavaScript(
           '(document.exitFullscreen || document.webkitExitFullscreen || function () {}).call(document); true;',
         );
+      } else if (expanded) {
+        expand(false);
       } else if (canGoBackRef.current) {
         webRef.current?.goBack();
       } else {
@@ -173,11 +233,26 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
       return true;
     });
     return () => sub.remove();
-  }, [onBack]);
+  }, [onBack, expanded, expand]);
+
+  const bar = player.tracks ? (
+    <PlayerBar
+      canSeek={player.canSeek}
+      speed={player.speed}
+      sleepOn={player.sleep !== 0}
+      expanded={expanded}
+      onSeek={player.seekBy}
+      onSpeed={() => setSheet('speed')}
+      onSleep={() => setSheet('sleep')}
+      onEpisodes={() => setSheet('episodes')}
+      onExpand={() => expand(!expanded)}
+    />
+  ) : null;
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
-      <View style={styles.topBar}>
+    <View style={[styles.container, !expanded && { paddingTop: insets.top }]}>
+      <StatusBar style="light" hidden={expanded} />
+      <View style={[styles.topBar, expanded && styles.hidden]}>
         <Pressable onPress={onBack} hitSlop={12}>
           <Text style={styles.back}>← Назад</Text>
         </Pressable>
@@ -196,6 +271,21 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
           />
         ) : null}
       </View>
+      {title && canFinish(title) && !finishDismissed && !expanded ? (
+        <View style={styles.finishBar}>
+          <Text style={styles.finishText}>Усі серії переглянуто</Text>
+          <Pressable onPress={() => void finishTitle()} hitSlop={8} accessibilityRole="button">
+            <Text style={styles.finishAction}>У «{STATUS_LABELS.completed}»</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setFinishDismissed(true)}
+            hitSlop={8}
+            accessibilityRole="button"
+          >
+            <Text style={styles.finishLater}>Не зараз</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {/* Overlays cover the page only, so «Назад» stays reachable. */}
       <View style={styles.webArea}>
         <WebView
@@ -203,19 +293,29 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
           source={{ uri: url }}
           // The real WebView's User-Agent plus the app's signature.
           applicationNameForUserAgent={USER_AGENT}
-          onLoadStart={() => setLoadError(null)}
+          onLoadStart={() => {
+            setLoadError(null);
+            player.reset();
+            // The next page knows nothing of the video that filled the screen.
+            if (expanded) expand(false);
+          }}
           onLoadEnd={() => setLoading(false)}
           onError={(event) => {
             // Our overlay replaces the library's "Error loading page" view.
             event.preventDefault();
             setLoadError(describeNetworkError(event.nativeEvent.description));
           }}
-          injectedJavaScript={PLAYER_BRIDGE_JS}
+          injectedJavaScript={PLAYER_BRIDGE_JS + PLAYER_CONTROLS_JS}
           onMessage={(event) => {
+            const control = parseControlsMessage(event.nativeEvent.data);
+            if (control) {
+              player.onMessage(control);
+              return;
+            }
             const message = parsePlayerMessage(event.nativeEvent.data);
             if (message?.type === 'fullscreen') {
               fullscreenRef.current = message.on;
-              setFullscreenOrientation(message.on);
+              setFullscreenOrientation(message.on || expanded);
             } else if (message?.type === 'watched' && titleId != null) {
               setSiteMark(message);
             } else if (message?.type === 'httpError') {
@@ -250,7 +350,42 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
             <ActivityIndicator color={colors.accent} size="large" />
           </View>
         ) : null}
+        {expanded && bar ? <FullscreenControls>{bar}</FullscreenControls> : null}
       </View>
+      {!expanded && bar ? (
+        <View style={[styles.playerBar, { paddingBottom: insets.bottom }]}>{bar}</View>
+      ) : null}
+      <OptionSheet
+        visible={sheet === 'speed'}
+        title="Швидкість"
+        options={SPEED_OPTIONS}
+        value={player.speed}
+        onSelect={(speed) => {
+          player.setSpeed(speed);
+          setSheet(null);
+        }}
+        onClose={() => setSheet(null)}
+      />
+      <OptionSheet
+        visible={sheet === 'sleep'}
+        title="Таймер сну"
+        options={SLEEP_OPTIONS}
+        value={player.sleep}
+        onSelect={(option) => {
+          player.setSleep(option);
+          setSheet(null);
+        }}
+        onClose={() => setSheet(null)}
+      />
+      {player.tracks ? (
+        <EpisodesSheet
+          visible={sheet === 'episodes'}
+          tracks={player.tracks.tracks}
+          active={player.tracks.active}
+          onSelect={player.select}
+          onClose={() => setSheet(null)}
+        />
+      ) : null}
     </View>
   );
 }
@@ -270,6 +405,14 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.border,
     backgroundColor: colors.surface,
   },
+  hidden: {
+    display: 'none',
+  },
+  playerBar: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    backgroundColor: colors.surface,
+  },
   back: {
     color: colors.accent,
     fontWeight: '700',
@@ -277,6 +420,29 @@ const styles = StyleSheet.create({
   title: {
     flex: 1,
     color: colors.text,
+    fontWeight: '600',
+  },
+  finishBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.lg,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 10,
+    backgroundColor: colors.surfaceAlt,
+  },
+  finishText: {
+    flex: 1,
+    color: colors.text,
+    fontSize: 13,
+  },
+  finishAction: {
+    color: colors.accent,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  finishLater: {
+    color: colors.textMuted,
+    fontSize: 13,
     fontWeight: '600',
   },
   webArea: {

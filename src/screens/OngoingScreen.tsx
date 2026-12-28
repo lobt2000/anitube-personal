@@ -1,8 +1,16 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useFocusEffect, useNavigation } from 'expo-router';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AppState,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from 'react';
+import {
   FlatList,
   Pressable,
   RefreshControl,
@@ -13,33 +21,32 @@ import {
 } from 'react-native';
 import { ListSeparator } from '../components/ListSeparator';
 import { EmptyState } from '../components/EmptyState';
+import { FilterBar } from '../components/FilterBar';
 import { SkeletonList } from '../components/SkeletonCard';
 import { SortSheet } from '../components/SortSheet';
 import { SwipeableTitleRow } from '../components/SwipeableTitleRow';
-import { TitleActionsSheet } from '../components/TitleActionsSheet';
 import { TitleCard } from '../components/TitleCard';
-import { UndoToast } from '../components/UndoToast';
-import { LIST_DEFS, STATUS_LABELS } from '../anitube/lists';
+import { STATUS_LABELS } from '../anitube/lists';
 import {
-  countTitles,
-  deleteTitle,
+  countTitlesByFilter,
   getLastUpdateCheckAt,
   getSetting,
   healPlaceholderTitles,
   listContinueWatching,
   listTitles,
   markTitleSeen,
-  setNotifyMuted,
   setSetting,
   setWatchedEpisode,
+  type FilterCounts,
 } from '../db/database';
-import type { TitleRow, TitleStatus } from '../db/types';
+import type { TitleRow } from '../db/types';
+import { useTitleActions } from '../hooks/useTitleActions';
+import { describeSiteError } from '../lib/errorMessage';
+import { DEFAULT_LIST_FILTER, parseListFilter, type ListFilter } from '../lib/listFilter';
 import { DEFAULT_LIST_SORT, parseListSort, type ListSort } from '../lib/listSort';
-import { createPendingDeletes } from '../lib/pendingDeletes';
 import { formatCheckedAgo } from '../lib/relativeTime';
 import { openWatch } from '../navigation/watch';
 import { selection, tapLight } from '../services/haptics';
-import { changeTitleStatus } from '../services/siteSync';
 import {
   checkAllTitlesForUpdates,
   subscribeUpdateProgress,
@@ -48,45 +55,14 @@ import {
 } from '../services/updater';
 import { colors, spacing } from '../theme';
 
-function formatCheckError(message: string): string {
-  const http = message.match(/^HTTP (\d+)/);
-  if (http) {
-    const code = http[1];
-    if (code === '403' || code === '429' || code === '503') {
-      return `AniTube заблокував запит (HTTP ${code})`;
-    }
-    return `сторінка недоступна (HTTP ${code})`;
-  }
-  if (/Could not parse anime title/i.test(message)) {
-    return 'сторінку відкрито, але назву не вдалося прочитати';
-  }
-  if (/network request failed|failed to fetch|network error|timeout|aborted/i.test(message)) {
-    return 'немає зв’язку з AniTube';
-  }
-  return message.length > 90 ? `${message.slice(0, 90)}…` : message;
-}
-
-type Filter = TitleStatus | 'all' | 'favorites' | 'continue';
-
-const FILTERS: { key: Filter; label: string }[] = [
-  { key: 'continue', label: 'Продовжити' },
-  ...LIST_DEFS.map((d) => ({ key: d.status, label: d.label })),
-  { key: 'favorites', label: 'Улюблені' },
-  { key: 'all', label: 'Усі' },
-];
-
-function fetchList(filter: Filter, sort: ListSort): Promise<TitleRow[]> {
-  return filter === 'continue' ? listContinueWatching(sort) : listTitles(filter, sort);
-}
-
 /** Everything the screen reads from the database, fetched together. */
-async function readScreen(filter: Filter, sort: ListSort) {
-  const [rows, total, lastCheck] = await Promise.all([
-    fetchList(filter, sort),
-    countTitles(),
+async function readScreen(filter: ListFilter, sort: ListSort) {
+  const [rows, counts, lastCheck] = await Promise.all([
+    filter === 'continue' ? listContinueWatching(sort) : listTitles(filter, sort),
+    countTitlesByFilter(),
     getLastUpdateCheckAt(),
   ]);
-  return { rows, total, checkedAgo: formatCheckedAgo(lastCheck, Date.now()) };
+  return { rows, counts, checkedAgo: formatCheckedAgo(lastCheck, Date.now()) };
 }
 
 function subtitleFor(item: TitleRow): string {
@@ -149,52 +125,63 @@ const ListRow = memo(function ListRow({ item, onActions, onIncrement, onMarkSeen
   );
 });
 
-/** How long a delete can be undone; the toast is visible for the same time. */
-const UNDO_DELAY_MS = 5000;
-
 /** The pull-to-refresh spinner only acknowledges the pull; progress shows as text. */
 const REFRESH_SPINNER_MS = 600;
 
 /** Heal legacy placeholder names once per app session, not on every list load. */
 let healOnce: Promise<unknown> | null = null;
 
+/** Half the gap between the buttons on each side, so neighbours' touch areas don't overlap. */
+const HEADER_HIT_SLOP = { top: 12, bottom: 12, left: spacing.sm, right: spacing.sm };
+
+function HeaderButton({
+  icon,
+  label,
+  onPress,
+}: {
+  icon: ComponentProps<typeof Ionicons>['name'];
+  label: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      hitSlop={HEADER_HIT_SLOP}
+    >
+      <Ionicons name={icon} size={28} color={colors.text} />
+    </Pressable>
+  );
+}
+
 function HeaderButtons({ onSort }: { onSort: () => void }) {
   return (
     <View style={styles.headerButtons}>
-      <Pressable
-        onPress={onSort}
-        accessibilityLabel="Сортування"
-        accessibilityRole="button"
-        hitSlop={12}
-      >
-        <Ionicons name="swap-vertical" size={28} color={colors.text} />
-      </Pressable>
-      <Pressable
-        onPress={() => router.push('/add')}
-        accessibilityLabel="Додати тайтл"
-        accessibilityRole="button"
-        hitSlop={12}
-      >
-        <Ionicons name="add" size={28} color={colors.text} />
-      </Pressable>
+      <HeaderButton
+        icon="time-outline"
+        label="Історія переглядів"
+        onPress={() => router.push('/history')}
+      />
+      <HeaderButton icon="swap-vertical" label="Сортування" onPress={onSort} />
+      <HeaderButton icon="add" label="Додати тайтл" onPress={() => router.push('/add')} />
     </View>
   );
 }
 
 export function OngoingScreen() {
-  const [filter, setFilter] = useState<Filter>('watching');
+  const [filter, setFilter] = useState<ListFilter>(DEFAULT_LIST_FILTER);
   const [titles, setTitles] = useState<TitleRow[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [errors, setErrors] = useState<UpdateResult['errors']>([]);
-  const [sheetTitle, setSheetTitle] = useState<TitleRow | null>(null);
 
-  /** null until the saved order is read, so the list is never fetched in the wrong one. */
+  /** null until the saved filter and order are read, so nothing is fetched for the wrong ones. */
   const [sort, setSort] = useState<ListSort | null>(null);
   const [sortOpen, setSortOpen] = useState(false);
-  const [totalCount, setTotalCount] = useState(0);
+  const [counts, setCounts] = useState<FilterCounts | null>(null);
   const [checkedAgo, setCheckedAgo] = useState<string | null>(null);
   const [scan, setScan] = useState<UpdateProgress | null>(null);
   const navigation = useNavigation();
@@ -206,10 +193,12 @@ export function OngoingScreen() {
   }, [filter, sort]);
 
   useEffect(() => {
-    void getSetting('list_sort')
-      .then(parseListSort)
-      .catch(() => DEFAULT_LIST_SORT)
-      .then(setSort);
+    void Promise.all([getSetting('list_filter'), getSetting('list_sort')])
+      .catch(() => [null, null])
+      .then(([savedFilter, savedSort]) => {
+        setFilter(parseListFilter(savedFilter));
+        setSort(parseListSort(savedSort));
+      });
   }, []);
 
   useLayoutEffect(() => {
@@ -220,7 +209,7 @@ export function OngoingScreen() {
 
   const apply = useCallback((data: Awaited<ReturnType<typeof readScreen>>) => {
     setTitles(data.rows);
-    setTotalCount(data.total);
+    setCounts(data.counts);
     setCheckedAgo(data.checkedAgo);
   }, []);
 
@@ -232,9 +221,7 @@ export function OngoingScreen() {
     if (current.current.filter === filter && current.current.sort === sort) apply(data);
   }, [apply]);
 
-  /** Titles hidden while their delete can still be undone or is being written. */
-  const [removedIds, setRemovedIds] = useState<ReadonlySet<number>>(() => new Set());
-  const [toast, setToast] = useState<{ id: number; name: string } | null>(null);
+  const { openActions, offerFinish, removedIds, overlay } = useTitleActions({ reload: load });
 
   // Any scan (app launch, pull, background) shows its progress; when it ends, NEW badges appear.
   useEffect(() => {
@@ -245,45 +232,6 @@ export function OngoingScreen() {
       running = next != null;
     });
   }, [load]);
-
-  const unhide = useCallback((id: number) => {
-    setRemovedIds((ids) => new Set([...ids].filter((other) => other !== id)));
-  }, []);
-
-  const [pendingDeletes] = useState(() =>
-    createPendingDeletes(async (id) => {
-      // Too late to undo from here on.
-      setToast((shown) => (shown?.id === id ? null : shown));
-      try {
-        await deleteTitle(id);
-        setTitles((rows) => rows.filter((row) => row.id !== id));
-      } finally {
-        // Reload before unhiding, so the deleted row can't flash back.
-        // (`load` reads the latest filter and sort through a ref, so this copy stays current.)
-        await load().catch(() => undefined);
-        unhide(id);
-      }
-    }, UNDO_DELAY_MS),
-  );
-
-  // Commit whatever is pending when the user leaves the screen or the app.
-  useFocusEffect(
-    useCallback(
-      () => () => {
-        void pendingDeletes.flushAll();
-      },
-      [pendingDeletes],
-    ),
-  );
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') void pendingDeletes.flushAll();
-    });
-    return () => {
-      subscription.remove();
-      void pendingDeletes.flushAll();
-    };
-  }, [pendingDeletes]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -316,11 +264,12 @@ export function OngoingScreen() {
     }, [filter, sort, apply]),
   );
 
-  const selectFilter = (next: Filter) => {
+  const selectFilter = (next: ListFilter) => {
     if (next === filter) return;
     selection();
     setLoading(true);
     setFilter(next);
+    void setSetting('list_filter', next).catch(() => undefined);
   };
 
   const onRefresh = async () => {
@@ -339,10 +288,12 @@ export function OngoingScreen() {
       const result = await scanDone;
       await load();
       const total = result.checked + result.errors.length;
-      if (result.updated.length && result.errors.length) {
-        setStatusText(`Нові серії: ${result.updated.length}. Помилок: ${result.errors.length}`);
-      } else if (result.updated.length) {
-        setStatusText(`Нові серії: ${result.updated.length}`);
+      // Titles with a new episode, or with one in the user's dub.
+      const fresh = new Set([...result.updated, ...result.dubs].map((u) => u.title.id)).size;
+      if (fresh && result.errors.length) {
+        setStatusText(`Нові серії: ${fresh}. Помилок: ${result.errors.length}`);
+      } else if (fresh) {
+        setStatusText(`Нові серії: ${fresh}`);
       } else if (result.errors.length) {
         setStatusText(`Перевірено ${result.checked} з ${total}. Помилок: ${result.errors.length}`);
       } else {
@@ -364,6 +315,12 @@ export function OngoingScreen() {
     setTitles((rows) => rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   }, []);
 
+  /** The numbers on the filter chips, after a change that leaves the rows in place. */
+  const refreshCounts = useCallback(async () => {
+    const next = await countTitlesByFilter().catch(() => null);
+    if (next) setCounts(next);
+  }, []);
+
   /** Episode being written per title, so a second quick swipe counts on top of the first. */
   const pendingEpisodes = useRef(new Map<number, number>());
 
@@ -377,11 +334,13 @@ export function OngoingScreen() {
       try {
         const watched_episode = await setWatchedEpisode(item.id, next);
         patchRow(item.id, { watched_episode });
+        offerFinish({ ...item, watched_episode });
+        void refreshCounts();
       } finally {
         if (pending.get(item.id) === next) pending.delete(item.id);
       }
     },
-    [patchRow],
+    [patchRow, offerFinish, refreshCounts],
   );
 
   const markSeen = useCallback(
@@ -389,45 +348,22 @@ export function OngoingScreen() {
       tapLight();
       await markTitleSeen(item.id);
       patchRow(item.id, { has_unread: 0 });
+      void refreshCounts();
     },
-    [patchRow],
+    [patchRow, refreshCounts],
   );
 
   const renderItem = useCallback(
     ({ item }: { item: TitleRow }) => (
       <ListRow
         item={item}
-        onActions={setSheetTitle}
+        onActions={openActions}
         onIncrement={incrementEpisode}
         onMarkSeen={markSeen}
       />
     ),
-    [incrementEpisode, markSeen],
+    [openActions, incrementEpisode, markSeen],
   );
-
-  /** Apply a change, then refresh both the list and the open sheet. */
-  const updateSheet = async (change: (t: TitleRow) => Promise<Partial<TitleRow>>) => {
-    const current = sheetTitle;
-    if (!current) return;
-    const patch = await change(current);
-    setSheetTitle({ ...current, ...patch });
-    await load();
-  };
-
-  const deleteWithUndo = () => {
-    const current = sheetTitle;
-    if (!current) return;
-    setSheetTitle(null);
-    pendingDeletes.schedule(current.id);
-    setRemovedIds((ids) => new Set(ids).add(current.id));
-    setToast({ id: current.id, name: current.name });
-  };
-
-  const undoDelete = () => {
-    if (!toast) return;
-    if (pendingDeletes.cancel(toast.id)) unhide(toast.id);
-    setToast(null);
-  };
 
   const listHeader =
     statusText || errors.length ? (
@@ -437,7 +373,7 @@ export function OngoingScreen() {
           <View style={styles.errors}>
             {errors.slice(0, 8).map((err) => (
               <Text key={err.url} style={styles.errorLine}>
-                {err.name}: {formatCheckError(err.message)}
+                {err.name}: {describeSiteError(err.message)}
               </Text>
             ))}
             {errors.length > 8 ? (
@@ -450,27 +386,7 @@ export function OngoingScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={styles.filters}>
-        <FlatList
-          horizontal
-          data={FILTERS}
-          keyExtractor={(item) => item.key}
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filtersContent}
-          renderItem={({ item }) => (
-            <Pressable
-              onPress={() => selectFilter(item.key)}
-              style={[styles.chip, filter === item.key && styles.chipActive]}
-              accessibilityRole="button"
-              accessibilityState={{ selected: filter === item.key }}
-            >
-              <Text style={[styles.chipText, filter === item.key && styles.chipTextActive]}>
-                {item.label}
-              </Text>
-            </Pressable>
-          )}
-        />
-      </View>
+      <FilterBar value={filter} counts={counts} onSelect={selectFilter} />
 
       <TextInput
         value={query}
@@ -510,7 +426,7 @@ export function OngoingScreen() {
           ListEmptyComponent={
             query.trim() ? (
               <Text style={styles.empty}>Нічого не знайдено в цьому списку.</Text>
-            ) : totalCount <= removedIds.size ? (
+            ) : (counts?.all ?? 0) <= removedIds.size ? (
               <EmptyState
                 icon="albums-outline"
                 title="Ще нічого немає"
@@ -525,7 +441,9 @@ export function OngoingScreen() {
                 title={
                   filter === 'continue'
                     ? 'Немає непереглянутих серій. Відмічайте прогрес у плеєрі або довгим натисканням на тайтл.'
-                    : 'Порожньо для цього статусу. Імпортуйте списки з вкладки «Акаунт» або додайте тайтл вручну.'
+                    : filter === 'favorites'
+                      ? 'Поки немає улюблених. Натисніть і тримайте тайтл, щоб додати ★.'
+                      : 'Порожньо для цього статусу. Імпортуйте списки з вкладки «Акаунт» або додайте тайтл вручну.'
                 }
               />
             )
@@ -535,8 +453,6 @@ export function OngoingScreen() {
         />
       )}
 
-      <UndoToast message={toast ? `«${toast.name}» видалено` : null} onUndo={undoDelete} />
-
       <SortSheet
         visible={sortOpen}
         value={sort ?? DEFAULT_LIST_SORT}
@@ -544,28 +460,7 @@ export function OngoingScreen() {
         onClose={() => setSortOpen(false)}
       />
 
-      <TitleActionsSheet
-        title={sheetTitle}
-        onClose={() => setSheetTitle(null)}
-        onSetStatus={(status) => {
-          if (status !== sheetTitle?.status) selection();
-          void updateSheet(async (t) => {
-            await changeTitleStatus(t.id, status);
-            return { status };
-          });
-        }}
-        onToggleMute={() =>
-          void updateSheet(async (t) => {
-            const muted = !t.notify_muted;
-            await setNotifyMuted(t.id, muted);
-            return { notify_muted: muted ? 1 : 0 };
-          })
-        }
-        onSetEpisode={(episode) =>
-          void updateSheet(async (t) => ({ watched_episode: await setWatchedEpisode(t.id, episode) }))
-        }
-        onDelete={deleteWithUndo}
-      />
+      {overlay}
     </View>
   );
 }
@@ -576,39 +471,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
-  },
-  filters: {
-    flexGrow: 0,
-    flexShrink: 0,
-    minHeight: 40,
-    marginBottom: spacing.sm,
-  },
-  filtersContent: {
-    gap: spacing.sm,
-    alignItems: 'center',
-    paddingRight: spacing.sm,
-  },
-  chip: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    justifyContent: 'center',
-  },
-  chipActive: {
-    backgroundColor: colors.accentSoft,
-    borderColor: colors.accent,
-  },
-  chipText: {
-    color: colors.textMuted,
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '600',
-  },
-  chipTextActive: {
-    color: colors.text,
   },
   search: {
     backgroundColor: colors.surface,

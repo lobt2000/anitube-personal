@@ -1,8 +1,10 @@
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { LIST_DEFS, STATUS_LABELS } from '../anitube/lists';
 import type { TitleRow, TitleStatus } from '../db/types';
+import { canFinish } from '../lib/progress';
 import { colors, spacing } from '../theme';
+import { BottomSheet } from './BottomSheet';
+import { Chip } from './Chip';
 import { EpisodeStepper } from './EpisodeStepper';
 
 const STATUSES = LIST_DEFS.map((d) => d.status);
@@ -11,8 +13,11 @@ type Props = {
   title: TitleRow | null;
   onClose: () => void;
   onSetStatus: (status: TitleStatus) => void;
+  onToggleFavorite: () => void;
   onToggleMute: () => void;
   onSetEpisode: (episode: number) => void;
+  /** Only where the sheet is opened from the history. */
+  onRemoveFromHistory?: () => void;
   onDelete: () => void;
 };
 
@@ -24,90 +29,77 @@ export function TitleActionsSheet({
   title,
   onClose,
   onSetStatus,
+  onToggleFavorite,
   onToggleMute,
   onSetEpisode,
+  onRemoveFromHistory,
   onDelete,
 }: Props) {
-  const insets = useSafeAreaInsets();
   return (
-    <Modal visible={title != null} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable
-        style={styles.backdrop}
-        onPress={onClose}
-        accessibilityRole="button"
-        accessibilityLabel="Закрити"
-      />
+    <BottomSheet visible={title != null} title={title?.name ?? ''} onClose={onClose}>
       {title ? (
-        <View style={[styles.sheet, { paddingBottom: spacing.lg + insets.bottom }]}>
-          <Text style={styles.name} numberOfLines={2}>
-            {title.name}
-          </Text>
-          <ScrollView contentContainerStyle={styles.content}>
-            <Text style={styles.section}>Прогрес</Text>
-            <EpisodeStepper
-              watched={title.watched_episode}
-              released={title.episodes_current}
-              total={title.episodes_total}
-              onChange={onSetEpisode}
-            />
-
-            <Text style={styles.section}>Список</Text>
-            <View style={styles.wrap}>
-              {STATUSES.map((status) => {
-                const active = title.status === status;
-                return (
-                  <Pressable
-                    key={status}
-                    style={[styles.chip, active && styles.chipActive]}
-                    onPress={() => onSetStatus(status)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                  >
-                    <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                      {STATUS_LABELS[status]}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <Pressable style={styles.row} onPress={onToggleMute} accessibilityRole="button">
-              <Text style={styles.rowText}>
-                {title.notify_muted ? '🔕 Сповіщення вимкнено' : '🔔 Сповіщення увімкнено'}
+        <View style={styles.content}>
+          <Text style={styles.section}>Прогрес</Text>
+          <EpisodeStepper
+            watched={title.watched_episode}
+            released={title.episodes_current}
+            total={title.episodes_total}
+            onChange={onSetEpisode}
+          />
+          {canFinish(title) ? (
+            <Pressable
+              style={styles.finish}
+              onPress={() => onSetStatus('completed')}
+              accessibilityRole="button"
+            >
+              <Text style={styles.finishText}>
+                Усі серії переглянуто. Перенести в «{STATUS_LABELS.completed}»
               </Text>
-              <Text style={styles.rowHint}>{title.notify_muted ? 'Увімкнути' : 'Вимкнути'}</Text>
             </Pressable>
+          ) : null}
 
-            <Pressable style={styles.row} onPress={onDelete} accessibilityRole="button">
-              <Text style={[styles.rowText, styles.danger]}>Видалити зі списків</Text>
+          <Text style={styles.section}>Список</Text>
+          <View style={styles.wrap}>
+            {STATUSES.map((status) => (
+              <Chip
+                key={status}
+                label={STATUS_LABELS[status]}
+                active={title.status === status}
+                onPress={() => onSetStatus(status)}
+              />
+            ))}
+          </View>
+
+          <Pressable style={styles.row} onPress={onToggleFavorite} accessibilityRole="button">
+            <Text style={styles.rowText}>
+              {title.is_favorite ? '★ В улюблених' : '☆ Не в улюблених'}
+            </Text>
+            <Text style={styles.rowHint}>{title.is_favorite ? 'Прибрати' : 'Додати'}</Text>
+          </Pressable>
+
+          <Pressable style={styles.row} onPress={onToggleMute} accessibilityRole="button">
+            <Text style={styles.rowText}>
+              {title.notify_muted ? '🔕 Сповіщення вимкнено' : '🔔 Сповіщення увімкнено'}
+            </Text>
+            <Text style={styles.rowHint}>{title.notify_muted ? 'Увімкнути' : 'Вимкнути'}</Text>
+          </Pressable>
+
+          {onRemoveFromHistory ? (
+            <Pressable style={styles.row} onPress={onRemoveFromHistory} accessibilityRole="button">
+              <Text style={styles.rowText}>Прибрати з історії</Text>
             </Pressable>
-          </ScrollView>
+          ) : null}
+
+          <Pressable style={styles.row} onPress={onDelete} accessibilityRole="button">
+            <Text style={[styles.rowText, styles.danger]}>Видалити зі списків</Text>
+          </Pressable>
         </View>
       ) : null}
-    </Modal>
+    </BottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-  },
-  sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    padding: spacing.lg,
-    maxHeight: '75%',
-    borderTopWidth: 1,
-    borderColor: colors.border,
-  },
-  name: {
-    color: colors.text,
-    fontSize: 17,
-    fontWeight: '700',
-    marginBottom: spacing.sm,
-  },
   content: {
     gap: spacing.sm,
   },
@@ -123,25 +115,16 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: spacing.sm,
   },
-  chip: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.bg,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  chipActive: {
+  finish: {
     backgroundColor: colors.accentSoft,
-    borderColor: colors.accent,
+    borderRadius: 10,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 10,
   },
-  chipText: {
-    color: colors.textMuted,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  chipTextActive: {
+  finishText: {
     color: colors.text,
+    fontSize: 14,
+    fontWeight: '600',
   },
   row: {
     flexDirection: 'row',
@@ -150,7 +133,6 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderTopWidth: 1,
     borderTopColor: colors.border,
-    marginTop: spacing.sm,
   },
   rowText: {
     color: colors.text,

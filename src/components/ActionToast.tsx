@@ -1,19 +1,20 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
 import Animated, { FadeInDown, FadeOutDown } from 'react-native-reanimated';
+import type { Toast } from '../hooks/useToast';
 import { colors, spacing } from '../theme';
 
 type Props = {
   /** null hides the toast. */
-  message: string | null;
-  onUndo(): void;
+  toast: Toast | null;
+  onHide(key: string): void;
 };
 
 /**
- * Bottom toast with «Скасувати». It is positioned inside the screen, which ends
- * above the tab bar, so the tab bar already covers the bottom safe-area inset.
+ * Bottom toast with one action («Скасувати»). It is positioned inside the screen,
+ * which ends above the tab bar, so the bottom safe-area inset is already covered.
  */
-export function UndoToast({ message, onUndo }: Props) {
-  if (message == null) return null;
+export function ActionToast({ toast, onHide }: Props) {
+  if (!toast) return null;
   return (
     <Animated.View
       entering={FadeInDown.duration(180)}
@@ -22,10 +23,17 @@ export function UndoToast({ message, onUndo }: Props) {
       accessibilityLiveRegion="polite"
     >
       <Text style={styles.message} numberOfLines={2}>
-        {message}
+        {toast.message}
       </Text>
-      <Pressable onPress={onUndo} accessibilityRole="button" hitSlop={12}>
-        <Text style={styles.undo}>Скасувати</Text>
+      <Pressable
+        onPress={() => {
+          onHide(toast.key);
+          toast.onAction();
+        }}
+        accessibilityRole="button"
+        hitSlop={12}
+      >
+        <Text style={styles.action}>{toast.actionLabel}</Text>
       </Pressable>
     </Animated.View>
   );
@@ -53,7 +61,7 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 14,
   },
-  undo: {
+  action: {
     color: colors.accent,
     fontSize: 14,
     fontWeight: '700',

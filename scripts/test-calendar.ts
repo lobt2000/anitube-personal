@@ -10,6 +10,7 @@ function item(id: number, airingAtMs: number, tracked: boolean, name = `T${id}`)
     slot: { id, anihubId: id, episode: 1, airingAtMs, isUpcoming: true, titleUkrainian: name, titleOriginal: null },
     anitubeUrl: tracked ? `https://anitube.in.ua/${id}-x.html` : null,
     tracked,
+    titleId: tracked ? id : null,
     name,
   };
 }

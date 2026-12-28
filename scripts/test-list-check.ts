@@ -133,6 +133,32 @@ function row(id: number, newsId: string, lastFull: string | null = null): TitleR
   assert.deepEqual(plan.fullFetch.map((x) => x.id), [1, 2]);
 }
 
+// Titles whose dub is behind get their own page on top of the budget, oldest check first
+{
+  const card = (newsId: string): [string, ListCard] => [
+    newsId,
+    { newsId, path: 'watch', episodesCurrent: 8, episodesTotal: 12 },
+  ];
+  const cards = new Map(['1', '2', '3', '4', '5'].map(card));
+  const dub = (id: number, newsId: string, episodes: number, checkedAt: string): TitleRow => ({
+    ...row(id, newsId, checkedAt),
+    track_json: '["ОЗВУЧЕННЯ","4UA"]',
+    dub_episodes: episodes,
+  });
+  const titles = [
+    dub(10, '1', 7, '2026-12-03'), // behind
+    dub(20, '2', 8, '2026-12-01'), // has every episode out
+    dub(30, '3', 0, '2026-12-01'), // not known how many it has
+    dub(40, '4', 6, '2026-12-02'), // behind, checked longer ago
+    row(50, '5', '2026-12-01'), // no dub chosen
+  ];
+  const ids = (budget: number) =>
+    planUpdateChecks(titles, cards, 0, budget).fullFetch.map((x) => x.id);
+  assert.deepEqual(ids(0), []);
+  assert.deepEqual(ids(1), [40]);
+  assert.deepEqual(ids(10), [10, 40]);
+}
+
 // ── wronglyCompleted ─────────────────────────────────────────────
 
 // Up to 1.2.0 an update check moved a «Переглядаю» title to «Переглянуто» once every
