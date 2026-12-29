@@ -18,6 +18,7 @@ export const PLAYER_CONTROLS_JS = String.raw`
 (function () {
   if (window.__atpPlayer) return;
   var REPORT_MS = 10000;
+  var QUIET_MS = 2000;
   var FENIX = { pause: 'player_pause', play: 'player_play', seek: 'player_seek', speed: 'player_speed' };
 
   function post(message) {
@@ -89,7 +90,7 @@ export const PLAYER_CONTROLS_JS = String.raw`
     if (key === lastTracks) return;
     // First look at the list, and the site restored nothing: its first dub, first
     // episode, no saved position. Only then may the app pick the user's usual dub.
-    var fresh = !lastTracks && episodeItems()[0] === activeItem() &&
+    var fresh = !window.__atpStart && !lastTracks && episodeItems()[0] === activeItem() &&
       !document.querySelector('.playlists-videos .ep-progress-bar[data-pct]');
     lastTracks = key;
     post({ type: 'tracks', newsId: newsId, tracks: found.tracks, active: found.active, fresh: fresh });
@@ -113,9 +114,13 @@ export const PLAYER_CONTROLS_JS = String.raw`
   var wantedSpeed = 1;
   // For the episode being loaded: start it, continue from here.
   var autoPlay = false, resumeAt = 0;
+  // Set by the app's own page (playerShell.ts), which opens the right episode itself.
+  var chosen = window.__atpStart;
+  if (chosen) resumeAt = chosen.resumeAt;
   var pauseWhenReady = false;
   var stopAtEnd = false, stopTimer = null;
   var ignoreTimeUntil = 0;
+  var quietTimer = null;
   var lastPost = 0;
 
   function useFrame(next) {
@@ -125,6 +130,7 @@ export const PLAYER_CONTROLS_JS = String.raw`
     time = 0; timeAt = 0; duration = 0; speed = 1;
     ignoreTimeUntil = 0;
     clearTimeout(stopTimer);
+    clearTimeout(quietTimer);
     report();
   }
   function running() { return state === 'playing' || state === 'paused'; }
@@ -215,6 +221,19 @@ export const PLAYER_CONTROLS_JS = String.raw`
     if (button) button.click();
   }
 
+  // Tortuga says nothing of its ads, and the video may run for a moment before one. It
+  // reports the position several times a second, so silence means an ad (or a stall).
+  function watchForQuiet() {
+    clearTimeout(quietTimer);
+    if (!frame || !/tortuga\./.test(frame.src)) return;
+    quietTimer = setTimeout(function () {
+      if (state !== 'playing') return;
+      clearTimeout(stopTimer);
+      state = 'ad';
+      report();
+    }, QUIET_MS);
+  }
+
   function onTime(value, total) {
     if (!(value > 0)) return;
     if (total > 0) duration = total;
@@ -222,6 +241,7 @@ export const PLAYER_CONTROLS_JS = String.raw`
     var starting = state === 'idle' || state === 'ad' || state === 'ended';
     time = value;
     timeAt = Date.now();
+    watchForQuiet();
     if (starting) {
       state = 'playing';
       if (wantedSpeed !== speed) sendSpeed(wantedSpeed);

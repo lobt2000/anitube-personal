@@ -109,7 +109,11 @@ AniTube's admins allow this app on these conditions. Keep them when changing the
 
 ## Notes
 
-- Metadata only is fetched for tracking; playback stays on AniTube pages.
+- Metadata only is fetched for tracking. The video plays on AniTube's page or, as a trial (the phone icon in the
+  player's top bar), on the app's own page with only the player in it (`src/anitube/playerShell.ts`). That page
+  embeds the players of Ashdi, Tortuga and Fenix as they are, ads included, under the app's own address; no video
+  addresses are extracted. Moon reports to AniTube's page only, so its dubs open there. The episode list still
+  comes from AniTube: two requests per title.
 - The player bar talks to AniTube's players (Ashdi, Tortuga, Moon, Fenix) with the same `postMessage` commands the
   site uses (`src/anitube/playerControls.ts`). If a player changes them, its buttons stop working, not the video.
 - Background updates depend on Android battery optimizations — pull-to-refresh is the reliable path.

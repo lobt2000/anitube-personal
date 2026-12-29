@@ -14,7 +14,7 @@ import { latestEpisode, parseLabels, startPosition } from '../lib/tracks';
 
 const SPEED_KEY = 'player_speed';
 /** The dub last watched in any title, for titles opened for the first time. */
-const TRACK_KEY = 'player_track';
+export const TRACK_KEY = 'player_track';
 
 /** Playback this long is watching, not a look at the player: worth remembering. */
 const REMEMBER_AFTER_S = 30;
@@ -23,6 +23,8 @@ type Options = {
   url: string;
   /** Undefined while it loads, null when the page is not from the user's lists. */
   title: TitleRow | null | undefined;
+  /** Open this first, whatever the site remembers. */
+  start?: { position: TrackPosition; play: boolean } | null;
   /** Runs JavaScript in the page. */
   run: (script: string) => void;
 };
@@ -31,7 +33,7 @@ type Options = {
  * The app's side of PLAYER_CONTROLS_JS: speed that stays for every episode, the usual
  * dub on new titles, the place where the video was left, the sleep timer.
  */
-export function usePlayerControls({ url, title, run }: Options) {
+export function usePlayerControls({ url, title, start = null, run }: Options) {
   const [playback, setPlayback] = useState<PlaybackMessage | null>(null);
   const [tracks, setTracks] = useState<TracksMessage | null>(null);
   const [speed, setSpeedState] = useState(1);
@@ -76,6 +78,11 @@ export function usePlayerControls({ url, title, run }: Options) {
   useEffect(() => {
     if (!tracks || !usual || title === undefined || started.current) return;
     started.current = true;
+    if (start && tracks.newsId === newsId) {
+      const { id, index } = start.position;
+      run(playerCommand('select', id, index, start.play));
+      return;
+    }
     // The user may already be watching, or be on another title's page.
     if (!tracks.fresh || tracks.newsId !== newsId) return;
     if (playback && playback.state !== 'idle') return;
@@ -86,7 +93,7 @@ export function usePlayerControls({ url, title, run }: Options) {
       (title?.watched_episode ?? 0) + 1,
     );
     if (target) run(playerCommand('select', target.id, target.index, false));
-  }, [tracks, usual, title, newsId, playback, run]);
+  }, [tracks, usual, title, newsId, playback, start, run]);
 
   // ---- Remember the dub and the place ----
 
