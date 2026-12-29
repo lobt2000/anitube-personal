@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isNearEnd } from '../src/lib/playerOptions';
 import { parseDubCounts } from '../src/anitube/parser';
 import type { Track } from '../src/anitube/playerControls';
 import {
@@ -6,6 +7,7 @@ import {
   dubEpisodes,
   episodeIndex,
   latestEpisode,
+  nextEpisode,
   parseLabels,
   startPosition,
   tabRows,
@@ -96,5 +98,27 @@ assert.equal(dubEpisodes(counts, ['ОЗВУЧЕННЯ', 'Немає', 'ПЛЕЄ�
 
 assert.deepEqual(parseLabels('["ОЗВУЧЕННЯ","4UA"]'), ['ОЗВУЧЕННЯ', '4UA']);
 for (const bad of [null, '', 'nope', '{}', '[]', '[1]']) assert.equal(parseLabels(bad), null);
+
+// The next episode: only within the dub
+{
+  const episodes = [1, 2].map((n) => ({ n, label: `${n} серія`, watched: false }));
+  const list: Track[] = [
+    { id: '0_0', labels: ['A'], episodes },
+    { id: '0_1', labels: ['B'], episodes },
+  ];
+  assert.deepEqual(nextEpisode(list, { id: '0_0', index: 0 }), {
+    position: { id: '0_0', index: 1 },
+    label: '2 серія',
+  });
+  assert.equal(nextEpisode(list, { id: '0_0', index: 1 }), null, 'the last one');
+  assert.equal(nextEpisode(list, { id: '0_9', index: 0 }), null);
+}
+
+// ...offered two minutes before the end, on short episodes once they count as watched
+assert.equal(isNearEnd(1319, 1440), false);
+assert.equal(isNearEnd(1320, 1440), true);
+assert.equal(isNearEnd(200, 300), false);
+assert.equal(isNearEnd(255, 300), true);
+assert.equal(isNearEnd(0, 0), false, 'the length is not known yet');
 
 console.log('ok: tracks');

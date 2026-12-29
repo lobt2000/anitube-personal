@@ -61,6 +61,16 @@ export function episodeIndex(track: Track, episode: number): number {
   return best;
 }
 
+/** The episode after this one in the same dub, or null after the last one. */
+export function nextEpisode(
+  tracks: Track[],
+  active: TrackPosition,
+): { position: TrackPosition; label: string } | null {
+  const index = active.index + 1;
+  const episode = tracks.find((t) => t.id === active.id)?.episodes[index];
+  return episode ? { position: { id: active.id, index }, label: episode.label } : null;
+}
+
 /** What to open on a title the site remembers nothing about, or null to leave it as it is. */
 export function startPosition(
   tracks: Track[],
