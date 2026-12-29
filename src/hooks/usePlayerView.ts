@@ -35,8 +35,10 @@ async function openApp(titleId: number | null, url: string): Promise<PlayerView>
     fetchPlaylist(url),
   ]);
   const watched = title?.watched_episode ?? 0;
+  const own = parseLabels(title?.track_json);
   const choice = chooseStart(tracks, {
-    labels: parseLabels(title?.track_json) ?? parseLabels(usual),
+    labels: own ?? parseLabels(usual),
+    own: own != null,
     watched,
     playEpisode: title?.play_episode ?? 0,
     playTime: title?.play_time ?? 0,
