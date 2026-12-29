@@ -1,12 +1,23 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as ScreenOrientation from 'expo-screen-orientation';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import {
   ActivityIndicator,
   AppState,
   BackHandler,
+  Linking,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -14,7 +25,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewNavigation } from 'react-native-webview';
 import { STATUS_LABELS } from '../anitube/lists';
-import { EpisodesSheet } from '../components/EpisodesSheet';
+import { EpisodePicker, EpisodesSheet } from '../components/EpisodesSheet';
 import { EpisodeStepper } from '../components/EpisodeStepper';
 import { FullscreenControls } from '../components/FullscreenControls';
 import { OptionSheet } from '../components/OptionSheet';
@@ -34,8 +45,11 @@ import {
   PLAYER_CONTROLS_JS,
   parseControlsMessage,
   playerCommand,
+  type TrackPosition,
 } from '../anitube/playerControls';
+import { isSilentMessage } from '../anitube/playerShell';
 import { usePlayerControls } from '../hooks/usePlayerControls';
+import { usePlayerView, type PlayerView } from '../hooks/usePlayerView';
 import {
   describeHttpError,
   describeNetworkError,
@@ -48,11 +62,12 @@ import { changeTitleStatus } from '../services/siteSync';
 import { colors, spacing } from '../theme';
 
 /**
- * While the player is on screen, the app's own AniTube requests (update scan) wait:
+ * While AniTube's page is on screen, the app's own AniTube requests (update scan) wait:
  * they share the phone's rate-limit budget with the page and its player.
  */
-function useHoldSiteRequestsWhileActive() {
+function useHoldSiteRequestsWhileActive(onSite: boolean) {
   useEffect(() => {
+    if (!onSite) return;
     let release: (() => void) | null = null;
     const sync = (state: string) => {
       if (state === 'active') {
@@ -70,7 +85,7 @@ function useHoldSiteRequestsWhileActive() {
       subscription.remove();
       release?.();
     };
-  }, []);
+  }, [onSite]);
 }
 
 function lockOrientation(lock: ScreenOrientation.OrientationLock) {
@@ -131,14 +146,66 @@ type Props = {
   onBack: () => void;
 };
 
-export function WatchScreen({ titleId, url, name, onBack }: Props) {
+export function WatchScreen(props: Props) {
+  const { view, choose, openOnSite } = usePlayerView(props.titleId, props.url);
+  // Undefined while the row loads.
+  const [title, setTitle] = useState<TitleRow | null | undefined>(
+    props.titleId == null ? null : undefined,
+  );
+  const { titleId } = props;
+
+  useEffect(() => {
+    if (titleId == null) return;
+    let cancelled = false;
+    void (async () => {
+      await markTitleSeen(titleId);
+      await addHistory(titleId, 'opened');
+      const row = await getTitleById(titleId);
+      if (!cancelled) setTitle(row);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [titleId]);
+
+  // Another page starts everything about the player anew.
+  return (
+    <Player
+      key={view.kind}
+      {...props}
+      title={title}
+      setTitle={setTitle}
+      view={view}
+      choose={choose}
+      openOnSite={openOnSite}
+    />
+  );
+}
+
+type PlayerProps = Props &
+  Pick<ReturnType<typeof usePlayerView>, 'choose' | 'openOnSite'> & {
+    view: PlayerView;
+    title: TitleRow | null | undefined;
+    setTitle: Dispatch<SetStateAction<TitleRow | null | undefined>>;
+  };
+
+function Player({
+  titleId,
+  url,
+  name,
+  onBack,
+  title,
+  setTitle,
+  view,
+  choose,
+  openOnSite,
+}: PlayerProps) {
   const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<LoadErrorInfo | null>(null);
-  // Undefined while the row loads.
-  const [title, setTitle] = useState<TitleRow | null | undefined>(
-    titleId == null ? null : undefined,
-  );
+  /** The app's own page is open, but the player in it has not started. */
+  const [silent, setSilent] = useState(false);
+  const [noticeRead, setNoticeRead] = useState(false);
   const webRef = useRef<InstanceType<typeof WebView> | null>(null);
   const canGoBackRef = useRef(false);
   /** Latest «watched» mark from the site's player (see PLAYER_BRIDGE_JS). */
@@ -150,7 +217,49 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
   /** The video over the whole screen with the app's buttons on top (not the player's own fullscreen). */
   const [expanded, setExpanded] = useState(false);
   const run = useCallback((script: string) => webRef.current?.injectJavaScript(script), []);
-  const player = usePlayerControls({ url, title, run });
+  const player = usePlayerControls({
+    url,
+    title,
+    start: view.kind === 'site' ? view.start : null,
+    run,
+  });
+  const onApp = view.kind === 'app';
+  const source = useMemo(
+    () => (view.kind === 'app' ? { html: view.html, baseUrl: view.baseUrl } : { uri: url }),
+    [view, url],
+  );
+
+  /** The whole list: players that need AniTube's page are here too, and open there. */
+  const watchedEpisode = title?.watched_episode ?? 0;
+  const tracks = useMemo(() => {
+    const found = player.tracks?.tracks ?? [];
+    if (view.kind !== 'app') return found;
+    return view.tracks.map(({ id, labels, episodes }) => {
+      const marks = found.find((t) => t.id === id)?.episodes;
+      return {
+        id,
+        labels,
+        // An episode watched in one dub is watched in all of them.
+        episodes: episodes.map((e, i) => ({
+          ...e,
+          watched: marks?.[i]?.watched || (e.n > 0 && e.n <= watchedEpisode),
+        })),
+      };
+    });
+  }, [view, player.tracks, watchedEpisode]);
+
+  const selectEpisode = (position: TrackPosition) => {
+    const inApp =
+      view.kind !== 'app' || view.tracks.some((t) => t.id === position.id && t.embeddable);
+    if (inApp) {
+      setSilent(false);
+      player.select(position);
+    } else {
+      openOnSite({ position, play: true });
+    }
+  };
+  const currentOnSite = () =>
+    player.tracks ? { position: player.tracks.active, play: false } : null;
 
   const expand = useCallback(
     (on: boolean) => {
@@ -173,30 +282,16 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
     void setWatchedEpisode(title.id, next).then((saved) =>
       setTitle((current) => (current ? { ...current, watched_episode: saved } : current)),
     );
-  }, [title, siteMark]);
+  }, [title, siteMark, setTitle]);
 
   useScreenOn(player.keepAwake);
-  useHoldSiteRequestsWhileActive();
+  useHoldSiteRequestsWhileActive(view.kind === 'site');
 
   const retry = () => {
     setLoadError(null);
     setLoading(true);
     webRef.current?.reload();
   };
-
-  useEffect(() => {
-    if (titleId == null) return;
-    let cancelled = false;
-    void (async () => {
-      await markTitleSeen(titleId);
-      await addHistory(titleId, 'opened');
-      const row = await getTitleById(titleId);
-      if (!cancelled) setTitle(row);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [titleId]);
 
   /** «Не зараз» on the finished-series bar; it comes back the next time the title is opened. */
   const [finishDismissed, setFinishDismissed] = useState(false);
@@ -244,7 +339,7 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
       onSeek={player.seekBy}
       onSpeed={() => setSheet('speed')}
       onSleep={() => setSheet('sleep')}
-      onEpisodes={() => setSheet('episodes')}
+      onEpisodes={onApp && !expanded ? undefined : () => setSheet('episodes')}
       onExpand={() => expand(!expanded)}
     />
   ) : null;
@@ -278,7 +373,28 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
             onChange={(ep) => void changeEpisode(ep)}
           />
         ) : null}
+        <Pressable
+          onPress={() => (onApp ? choose(false, currentOnSite()) : choose(true))}
+          disabled={view.kind === 'loading'}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel={onApp ? 'Відкрити сторінку AniTube' : 'Плеєр без сторінки сайту'}
+        >
+          <Ionicons
+            name={onApp ? 'globe-outline' : 'phone-portrait-outline'}
+            size={20}
+            color={view.kind === 'loading' ? colors.textMuted : colors.accent}
+          />
+        </Pressable>
       </View>
+      {view.kind === 'site' && view.notice && !noticeRead && !expanded ? (
+        <View style={styles.finishBar}>
+          <Text style={styles.finishText}>{view.notice}</Text>
+          <Pressable onPress={() => setNoticeRead(true)} hitSlop={8} accessibilityRole="button">
+            <Text style={styles.finishLater}>Зрозуміло</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {title && canFinish(title) && !finishDismissed && !expanded ? (
         <View style={styles.finishBar}>
           <Text style={styles.finishText}>Усі серії переглянуто</Text>
@@ -295,51 +411,63 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
         </View>
       ) : null}
       {/* Overlays cover the page only, so «Назад» stays reachable. */}
-      <View style={styles.webArea}>
-        <WebView
-          ref={webRef}
-          source={{ uri: url }}
-          // The real WebView's User-Agent plus the app's signature.
-          applicationNameForUserAgent={USER_AGENT}
-          onLoadStart={() => {
-            setLoadError(null);
-            player.reset();
-            // The next page knows nothing of the video that filled the screen.
-            if (expanded) expand(false);
-          }}
-          onLoadEnd={() => setLoading(false)}
-          onError={(event) => {
-            // Our overlay replaces the library's "Error loading page" view.
-            event.preventDefault();
-            setLoadError(describeNetworkError(event.nativeEvent.description));
-          }}
-          injectedJavaScript={PLAYER_BRIDGE_JS + PLAYER_CONTROLS_JS}
-          onMessage={(event) => {
-            const control = parseControlsMessage(event.nativeEvent.data);
-            if (control) {
-              player.onMessage(control);
-              return;
-            }
-            const message = parsePlayerMessage(event.nativeEvent.data);
-            if (message?.type === 'fullscreen') {
-              fullscreenRef.current = message.on;
-              setFullscreenOrientation(message.on || expanded);
-            } else if (message?.type === 'watched' && titleId != null) {
-              setSiteMark(message);
-            } else if (message?.type === 'httpError') {
-              setLoadError(describeHttpError(message.status));
-            }
-          }}
-          onNavigationStateChange={(nav: WebViewNavigation) => {
-            canGoBackRef.current = nav.canGoBack;
-          }}
-          allowsFullscreenVideo
-          setSupportMultipleWindows={false}
-          sharedCookiesEnabled
-          thirdPartyCookiesEnabled
-          mediaPlaybackRequiresUserAction={false}
-          style={styles.webview}
-        />
+      <View style={onApp && !expanded ? styles.videoArea : styles.webArea}>
+        {view.kind === 'loading' ? null : (
+          <WebView
+            ref={webRef}
+            source={source}
+            // The real WebView's User-Agent plus the app's signature.
+            applicationNameForUserAgent={USER_AGENT}
+            onLoadStart={() => {
+              setLoadError(null);
+              player.reset();
+              // The next page knows nothing of the video that filled the screen.
+              if (expanded) expand(false);
+            }}
+            onShouldStartLoadWithRequest={(request) => {
+              if (view.kind !== 'app' || request.url === view.baseUrl) return true;
+              if (request.url.startsWith('about:')) return true;
+              // A link in the player (an ad's, mostly): it must not replace the app's page.
+              void Linking.openURL(request.url).catch(() => undefined);
+              return false;
+            }}
+            onLoadEnd={() => setLoading(false)}
+            onError={(event) => {
+              // Our overlay replaces the library's "Error loading page" view.
+              event.preventDefault();
+              setLoadError(describeNetworkError(event.nativeEvent.description));
+            }}
+            injectedJavaScript={PLAYER_BRIDGE_JS + PLAYER_CONTROLS_JS}
+            onMessage={(event) => {
+              const control = parseControlsMessage(event.nativeEvent.data);
+              if (control) {
+                player.onMessage(control);
+                return;
+              }
+              const message = parsePlayerMessage(event.nativeEvent.data);
+              if (message?.type === 'fullscreen') {
+                fullscreenRef.current = message.on;
+                setFullscreenOrientation(message.on || expanded);
+              } else if (message?.type === 'watched' && titleId != null) {
+                setSiteMark(message);
+              } else if (message?.type === 'httpError') {
+                setLoadError(describeHttpError(message.status));
+              } else if (isSilentMessage(event.nativeEvent.data)) {
+                setSilent(true);
+              }
+            }}
+            onNavigationStateChange={(nav: WebViewNavigation) => {
+              // On the app's own page only the player inside could go back: Back closes it.
+              canGoBackRef.current = !onApp && nav.canGoBack;
+            }}
+            allowsFullscreenVideo
+            setSupportMultipleWindows={false}
+            sharedCookiesEnabled
+            thirdPartyCookiesEnabled
+            mediaPlaybackRequiresUserAction={false}
+            style={styles.webview}
+          />
+        )}
         {loadError ? (
           <View style={[styles.overlay, styles.errorOverlay]}>
             <Text style={styles.errorTitle}>{loadError.title}</Text>
@@ -353,6 +481,21 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
               <Text style={styles.retryText}>Спробувати ще</Text>
             </Pressable>
           </View>
+        ) : silent ? (
+          <View style={[styles.overlay, styles.errorOverlay]}>
+            <Text style={styles.errorTitle}>Плеєр не відповідає</Text>
+            <Pressable
+              onPress={() => {
+                if (expanded) expand(false);
+                openOnSite(currentOnSite());
+              }}
+              style={styles.retry}
+              accessibilityRole="button"
+              hitSlop={8}
+            >
+              <Text style={styles.retryText}>Відкрити на сайті</Text>
+            </Pressable>
+          </View>
         ) : loading ? (
           <View style={styles.overlay}>
             <ActivityIndicator color={colors.accent} size="large" />
@@ -361,7 +504,21 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
         {expanded && bar ? <FullscreenControls>{bar}</FullscreenControls> : null}
       </View>
       {!expanded && bar ? (
-        <View style={[styles.playerBar, { paddingBottom: insets.bottom }]}>{bar}</View>
+        <View style={[styles.playerBar, { paddingBottom: onApp ? 0 : insets.bottom }]}>{bar}</View>
+      ) : null}
+      {onApp && !expanded && player.tracks ? (
+        <ScrollView
+          contentContainerStyle={{
+            paddingHorizontal: spacing.lg,
+            paddingBottom: spacing.lg + insets.bottom,
+          }}
+        >
+          <EpisodePicker
+            tracks={tracks}
+            active={player.tracks.active}
+            onSelect={selectEpisode}
+          />
+        </ScrollView>
       ) : null}
       <OptionSheet
         visible={sheet === 'speed'}
@@ -388,9 +545,9 @@ export function WatchScreen({ titleId, url, name, onBack }: Props) {
       {player.tracks ? (
         <EpisodesSheet
           visible={sheet === 'episodes'}
-          tracks={player.tracks.tracks}
+          tracks={tracks}
           active={player.tracks.active}
-          onSelect={player.select}
+          onSelect={selectEpisode}
           onClose={() => setSheet(null)}
         />
       ) : null}
@@ -455,6 +612,10 @@ const styles = StyleSheet.create({
   },
   webArea: {
     flex: 1,
+  },
+  videoArea: {
+    width: '100%',
+    aspectRatio: 16 / 9,
   },
   webview: {
     flex: 1,

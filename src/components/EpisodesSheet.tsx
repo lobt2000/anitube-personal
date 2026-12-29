@@ -5,19 +5,24 @@ import { colors, spacing } from '../theme';
 import { BottomSheet } from './BottomSheet';
 import { Chip } from './Chip';
 
-type Props = {
-  visible: boolean;
+type PickerProps = {
   tracks: Track[];
   active: TrackPosition;
   onSelect: (position: TrackPosition) => void;
+  /** An episode was tapped, the current one included. */
+  onDone?: () => void;
+};
+
+type Props = PickerProps & {
+  visible: boolean;
   onClose: () => void;
 };
 
 /** The page's dubs, players and episodes, big enough for a finger. */
-export function EpisodesSheet({ visible, tracks, active, onSelect, onClose }: Props) {
+export function EpisodePicker({ tracks, active, onSelect, onDone }: PickerProps) {
   const track = tracks.find((t) => t.id === active.id);
   return (
-    <BottomSheet visible={visible} title="Серії та озвучка" onClose={onClose}>
+    <>
       {tabRows(tracks, active.id)
         // A single tab is no choice.
         .filter((tabs) => tabs.length > 1)
@@ -49,7 +54,7 @@ export function EpisodesSheet({ visible, tracks, active, onSelect, onClose }: Pr
               ]}
               onPress={() => {
                 if (!current) onSelect({ id: track.id, index });
-                onClose();
+                onDone?.();
               }}
               accessibilityRole="button"
               accessibilityLabel={`${episode.label}${episode.watched ? ', переглянуто' : ''}`}
@@ -69,6 +74,14 @@ export function EpisodesSheet({ visible, tracks, active, onSelect, onClose }: Pr
           );
         })}
       </View>
+    </>
+  );
+}
+
+export function EpisodesSheet({ visible, onClose, ...picker }: Props) {
+  return (
+    <BottomSheet visible={visible} title="Серії та озвучка" onClose={onClose}>
+      <EpisodePicker {...picker} onDone={onClose} />
     </BottomSheet>
   );
 }

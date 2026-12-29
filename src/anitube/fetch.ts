@@ -3,6 +3,7 @@ import { createThrottledFetcher } from '../net/throttledFetch';
 import { MIN_REQUEST_GAP_MS, SITE_ORIGIN, USER_AGENT } from './constants';
 import { hasNextListPage, listPageUrl } from './lists';
 import { parseMyListResponse, type MyListResult } from './myLists';
+import { parsePlaylist, parsePlaylistSource, type PlaylistTrack } from './playlist';
 import {
   animeListPageUrl,
   normalizeAnimeUrl,
@@ -78,6 +79,28 @@ export async function fetchAnimeMetadata(url: string): Promise<ParsedAnime> {
   const normalized = normalizeAnimeUrl(url);
   const html = await fetchText(normalized);
   return parseAnimePage(html, normalized);
+}
+
+/**
+ * Dubs, players and episodes of a title, for the app's own player page. Two requests, as
+ * on the site: the title's page, then its list, which needs the page's session.
+ */
+export async function fetchPlaylist(url: string): Promise<PlaylistTrack[]> {
+  const pageUrl = normalizeAnimeUrl(url);
+  const source = parsePlaylistSource(await fetchText(pageUrl));
+  if (!source) return [];
+  const { newsId, field, hash } = source;
+  const response = await anitubeFetch(
+    `${SITE_ORIGIN}/engine/ajax/playlists.php?news_id=${newsId}&xfield=${field}&user_hash=${hash}`,
+    {
+      headers: {
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'X-Requested-With': 'XMLHttpRequest',
+        Referer: pageUrl,
+      },
+    },
+  );
+  return parsePlaylist(await response.text());
 }
 
 export async function searchAnime(query: string): Promise<SearchResult[]> {

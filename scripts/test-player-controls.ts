@@ -241,6 +241,33 @@ const commands = (p: ReturnType<typeof page>) => p.sent.splice(0).map((s) => s.m
   assert.deepEqual(commands(p), [{ api: 'speed', set: 1.5 }], 'another episode starts from its beginning');
 }
 
+// Tortuga does not announce its ads: the position going quiet gives them away
+{
+  const p = page('https://tortuga.tw/vod/1');
+  p.emit({ event: 'time', time: 0.2, duration: 1440 });
+  assert.equal(p.last('playback')?.state, 'playing');
+  p.pass(2000);
+  assert.equal(p.last('playback')?.state, 'ad');
+  assert.equal(p.last('playback')?.time, 0, 'the time of the ad is not counted');
+  p.api.seekBy(85);
+  p.api.setSpeed(2);
+  assert.deepEqual(commands(p), [], 'its ads are left alone too');
+  p.emit({ event: 'time', time: 0.5, duration: 1440 });
+  assert.equal(p.last('playback')?.state, 'playing');
+  assert.deepEqual(commands(p), [{ api: 'speed', set: '2.0' }]);
+  // Paused is not an ad
+  p.emit({ event: 'pause', time: 1 });
+  p.pass(5000);
+  assert.equal(p.last('playback')?.state, 'paused');
+}
+// Fenix reports every 5 s: quiet is normal
+{
+  const p = page('https://fenixplay.xyz/vod/a');
+  p.emit({ event: 'timeupdate', time: 10, duration: 1440 });
+  p.pass(4900);
+  assert.equal(p.last('playback')?.state, 'playing');
+}
+
 // Messages on the app's side
 assert.equal(parseControlsMessage('nope'), null);
 assert.equal(parseControlsMessage('null'), null);

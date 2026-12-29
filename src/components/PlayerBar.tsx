@@ -14,7 +14,8 @@ type Props = {
   onSeek: (seconds: number) => void;
   onSpeed: () => void;
   onSleep: () => void;
-  onEpisodes: () => void;
+  /** Absent when the episodes are on the screen already. */
+  onEpisodes?: () => void;
   onExpand: () => void;
 };
 
@@ -100,7 +101,9 @@ export function PlayerBar({
         active={sleepOn}
         onPress={onSleep}
       />
-      <BarButton icon="list" label="Серії та озвучка" onPress={onEpisodes} />
+      {onEpisodes ? (
+        <BarButton icon="list" label="Серії та озвучка" onPress={onEpisodes} />
+      ) : null}
       <BarButton
         icon={expanded ? 'contract' : 'expand'}
         label={expanded ? 'Вийти з повного екрана' : 'На весь екран'}
