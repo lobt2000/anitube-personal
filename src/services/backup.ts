@@ -1,7 +1,9 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { getDb, getUsername, parseGenres, saveUsername, withTransaction } from '../db/database';
+import { getDb, withTransaction } from '../db/connection';
+import { getUsername, saveUsername } from '../db/settings';
+import { parseGenres } from '../db/titles';
 import type { TitleRow } from '../db/types';
 import { parseLabels } from '../lib/tracks';
 import {
@@ -12,7 +14,7 @@ import {
   type BackupFile,
 } from './backupFormat';
 
-export async function buildBackup(): Promise<BackupFile> {
+async function buildBackup(): Promise<BackupFile> {
   const db = await getDb();
   const [titles, history, hidden, username] = await Promise.all([
     db.getAllAsync<TitleRow>('SELECT * FROM titles ORDER BY id'),
@@ -81,7 +83,7 @@ export async function importBackup(): Promise<RestoreResult> {
   return restoreBackup(backup);
 }
 
-export async function restoreBackup(backup: BackupFile): Promise<RestoreResult> {
+async function restoreBackup(backup: BackupFile): Promise<RestoreResult> {
   const now = new Date().toISOString();
   let history = 0;
   let hidden = 0;

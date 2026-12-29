@@ -1,16 +1,17 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
-import { SectionList, StyleSheet, Text, View } from 'react-native';
+import { SectionList, View } from 'react-native';
+import { DayHeader } from '../components/DayHeader';
 import { EmptyState } from '../components/EmptyState';
 import { ListSeparator } from '../components/ListSeparator';
+import { listContent, screenStyles } from '../components/screenStyles';
 import { SkeletonList } from '../components/SkeletonCard';
 import { TitleCard } from '../components/TitleCard';
-import { listHistory, type HistoryListItem } from '../db/database';
+import { listHistory, type HistoryListItem } from '../db/history';
 import { useTitleActions } from '../hooks/useTitleActions';
 import { groupHistory } from '../lib/historyDays';
 import { leftOffLabel } from '../lib/progress';
 import { openWatch } from '../navigation/watch';
-import { colors, spacing } from '../theme';
 
 function timeOf(iso: string): string {
   return new Date(iso).toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
@@ -48,22 +49,18 @@ export function HistoryScreen() {
   );
 
   return (
-    <View style={styles.container}>
+    <View style={screenStyles.container}>
       {data ? (
         <SectionList
           sections={days}
           keyExtractor={(item) => String(item.id)}
           stickySectionHeadersEnabled
-          contentContainerStyle={days.length ? styles.list : styles.emptyContainer}
+          contentContainerStyle={listContent(days)}
           ItemSeparatorComponent={ListSeparator}
           ListEmptyComponent={
             <EmptyState icon="time-outline" title="Історія з’явиться після відкриття тайтлів." />
           }
-          renderSectionHeader={({ section }) => (
-            <Text style={styles.day} accessibilityRole="header">
-              {section.title}
-            </Text>
-          )}
+          renderSectionHeader={({ section }) => <DayHeader title={section.title} />}
           renderItem={({ item }) => (
             <TitleCard
               name={item.name}
@@ -84,26 +81,3 @@ export function HistoryScreen() {
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
-  },
-  list: {
-    paddingBottom: spacing.xl,
-  },
-  day: {
-    color: colors.accent,
-    fontWeight: '700',
-    fontSize: 14,
-    paddingVertical: spacing.sm,
-    backgroundColor: colors.bg,
-  },
-  emptyContainer: {
-    flexGrow: 1,
-    justifyContent: 'center',
-  },
-});

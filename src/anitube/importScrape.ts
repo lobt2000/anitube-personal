@@ -1,35 +1,47 @@
 import { LIST_DEFS, normalizeUsername } from './lists';
-import type { TitleStatus } from '../db/types';
+import type { SearchResult, TitleStatus } from '../db/types';
 
 export type ImportPhase = 'idle' | 'login' | 'importing' | 'done';
 
+/** One AniTube list being imported, page by page. */
 export type ImportJob = {
   path: string;
   status: TitleStatus;
   label: string;
-  favorite?: boolean;
+  favorite: boolean;
   page: number;
-  maxPage?: number;
-  totalCount?: number;
+  /** Grows as pages tell more. */
+  maxPage: number;
+  /** From the page's «Знайдено: N»; 0 when it doesn't say. */
+  totalCount: number;
   /** URLs already imported in this list job (detect stuck pagination) */
-  seenUrls?: Set<string>;
+  seenUrls: Set<string>;
   /** Retries when WebView stayed on the wrong page */
-  wrongPageRetries?: number;
+  wrongPageRetries: number;
 };
 
 /** AniTube list pages typically show ~11 titles. Full page ⇒ try next. */
-export const PAGE_SIZE = 11;
-export const FULL_PAGE_MIN = 8;
-export const HARD_PAGE_CAP = 120;
+const PAGE_SIZE = 11;
+const FULL_PAGE_MIN = 8;
+const HARD_PAGE_CAP = 120;
 
-export type ScrapedItem = {
-  url: string;
-  name: string;
-  posterUrl: string | null;
-  episodesCurrent: number | null;
-  episodesTotal: number | null;
-  genres: string[];
+/** What SCRAPE_JS reports about the page that is open. */
+export type ScrapedPage = {
+  type: 'page';
+  href?: string;
+  path?: string;
+  title?: string;
+  items?: SearchResult[];
+  maxPage?: number;
+  currentPage?: number;
+  hasNext?: boolean;
+  totalCount?: number | null;
+  mylists?: string | null;
+  profileHref?: string | null;
+  loggedIn?: boolean;
 };
+
+export type ScrapeMessage = ScrapedPage | { type: 'error'; message?: string };
 
 /** Scrape list items inside WebView — do NOT send full HTML (message size limit). */
 export const SCRAPE_JS = `
@@ -210,21 +222,46 @@ export function pageFromPath(pathnameOrHref: string | undefined, fallback = 1): 
   return m ? parseInt(m[1], 10) || fallback : 1;
 }
 
+/** How far the list goes, by everything this page and the earlier ones say. */
+export function notePageCount(job: ImportJob, page: ScrapedPage): void {
+  if (page.totalCount && page.totalCount > 0) job.totalCount = page.totalCount;
+  job.maxPage = Math.max(
+    page.maxPage || 1,
+    job.maxPage,
+    hasFollowingPage(page) ? job.page + 1 : 1,
+    Math.ceil(job.totalCount / PAGE_SIZE),
+  );
+}
+
+/** A «next» link, or a page so full that there is probably one more. */
+function hasFollowingPage(page: ScrapedPage): boolean {
+  return Boolean(page.hasNext) || (page.items?.length ?? 0) >= FULL_PAGE_MIN;
+}
+
+/** Whether to open the next page. `newOnPage`: titles this list has not shown before. */
+export function shouldContinue(job: ImportJob, page: ScrapedPage, newOnPage: number): boolean {
+  // An empty page, or the last one again.
+  if (newOnPage === 0) return false;
+  if (job.totalCount && job.seenUrls.size >= job.totalCount) return false;
+  return job.page < HARD_PAGE_CAP && (hasFollowingPage(page) || job.page < job.maxPage);
+}
+
 export function buildImportQueue(username: string): ImportJob[] {
-  const user = normalizeUsername(username);
-  if (!user) return [] as ImportJob[];
-  const listJobs: ImportJob[] = LIST_DEFS.map((d) => ({
-    path: d.path,
-    status: d.status,
-    label: d.label,
+  if (!normalizeUsername(username)) return [];
+  const job = (path: string, status: TitleStatus, label: string, favorite = false): ImportJob => ({
+    path,
+    status,
+    label,
+    favorite,
     page: 1,
-  }));
-  listJobs.push({
-    path: 'favorites',
-    status: 'watching',
-    label: 'Улюблені',
-    favorite: true,
-    page: 1,
+    maxPage: 1,
+    totalCount: 0,
+    seenUrls: new Set(),
+    wrongPageRetries: 0,
   });
-  return listJobs;
+  return [
+    ...LIST_DEFS.map((list) => job(list.path, list.status, list.label)),
+    // ★ on top of the list a title is in; one that is in none goes to «Переглядаю».
+    job('favorites', 'watching', 'Улюблені', true),
+  ];
 }

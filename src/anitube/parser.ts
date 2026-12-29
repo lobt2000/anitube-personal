@@ -28,7 +28,7 @@ export function isPlaceholderTitle(name: string): boolean {
   return false;
 }
 
-export function cleanAnimeName(raw: string): string {
+function cleanAnimeName(raw: string): string {
   return stripTags(raw)
     .replace(/^Аніме\s+/i, '')
     .replace(/\s*українською онлайн\s*$/i, '')
@@ -70,7 +70,7 @@ function parseEpisodes(html: string): { current: number; total: number | null } 
   return { current: 0, total: null };
 }
 
-export function deriveCompletion(
+function deriveCompletion(
   current: number,
   total: number | null,
 ): CatalogCompletion {
@@ -231,7 +231,7 @@ function parseAgeRating(chunk: string): string | null {
 }
 
 /** Parse one list-card article (short or legacy story). */
-export function parseCatalogCard(chunk: string, scrapedAt: string): CatalogEntry | null {
+function parseCatalogCard(chunk: string, scrapedAt: string): CatalogEntry | null {
   const href =
     matchFirst(chunk, /<a class="short-title"[^>]*href="([^"]+)"/i) ??
     matchFirst(chunk, /<h2[^>]*>\s*<a href="([^"]+)"/i) ??

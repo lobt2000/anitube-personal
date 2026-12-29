@@ -1,15 +1,11 @@
-import type { CatalogEntry, CatalogMeta, CatalogRow } from './types';
-import { getDb, selectIn, withTransaction, type DbExecutor } from './database';
+import type { CatalogEntry, CatalogMeta, CatalogRow, CatalogSummary } from './types';
+import { getDb, selectIn, withTransaction, type DbExecutor } from './connection';
 import { parseJsonArray } from '../lib/json';
 
 /** Rows written per transaction during bulk import (keeps the write lock short). */
 const UPSERT_CHUNK = 400;
 
-function stringifyArr(arr: string[]): string {
-  return JSON.stringify(arr ?? []);
-}
-
-export function catalogRowToEntry(row: CatalogRow): CatalogEntry {
+function catalogRowToEntry(row: CatalogRow): CatalogEntry {
   return {
     newsId: row.news_id,
     url: row.anitube_url,
@@ -33,7 +29,7 @@ export function catalogRowToEntry(row: CatalogRow): CatalogEntry {
   };
 }
 
-export function entryFingerprint(entry: CatalogEntry): string {
+function entryFingerprint(entry: CatalogEntry): string {
   return [
     entry.episodesCurrent,
     entry.episodesTotal ?? '',
@@ -51,89 +47,59 @@ export async function getCatalogByUrl(url: string): Promise<CatalogRow | null> {
   return db.getFirstAsync<CatalogRow>('SELECT * FROM catalog WHERE anitube_url = ?', [url]);
 }
 
+/** One «?» per value of `writeCatalogEntry`, the URL included. */
+const INSERT_SQL = `
+  INSERT INTO catalog (
+    news_id, name, poster_url, year,
+    episodes_current, episodes_total, completion,
+    categories_json, translations_json, voice_actors_json,
+    rating, rating_count, description, age_rating,
+    anime_type, dub_sub_label, last_list_note, scraped_at,
+    anitube_url
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+/** The same values in the same order; what a list page leaves out stays as stored. */
+const UPDATE_SQL = `
+  UPDATE catalog SET
+    news_id = COALESCE(?, news_id), name = ?,
+    poster_url = COALESCE(?, poster_url), year = COALESCE(?, year),
+    episodes_current = ?, episodes_total = ?, completion = ?,
+    categories_json = ?, translations_json = ?, voice_actors_json = ?,
+    rating = COALESCE(?, rating), rating_count = COALESCE(?, rating_count),
+    description = COALESCE(?, description), age_rating = COALESCE(?, age_rating),
+    anime_type = COALESCE(?, anime_type), dub_sub_label = COALESCE(?, dub_sub_label),
+    last_list_note = COALESCE(?, last_list_note), scraped_at = ?
+  WHERE anitube_url = ?`;
+
 async function writeCatalogEntry(
   db: DbExecutor,
   entry: CatalogEntry,
-  existing: CatalogRow | null,
-): Promise<{ inserted: boolean; changed: boolean }> {
-  const categoriesJson = stringifyArr(entry.categories);
-  const translationsJson = stringifyArr(entry.translations);
-  const voiceJson = stringifyArr(entry.voiceActors);
-
-  if (!existing) {
-    await db.runAsync(
-      `INSERT INTO catalog (
-        news_id, anitube_url, name, poster_url, year,
-        episodes_current, episodes_total, completion,
-        categories_json, translations_json, voice_actors_json,
-        rating, rating_count, description, age_rating,
-        anime_type, dub_sub_label, last_list_note, scraped_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        entry.newsId,
-        entry.url,
-        entry.name,
-        entry.posterUrl,
-        entry.year,
-        entry.episodesCurrent,
-        entry.episodesTotal,
-        entry.completion,
-        categoriesJson,
-        translationsJson,
-        voiceJson,
-        entry.rating,
-        entry.ratingCount,
-        entry.description,
-        entry.ageRating,
-        entry.animeType,
-        entry.dubSubLabel,
-        entry.lastListNote,
-        entry.scrapedAt,
-      ],
-    );
-    return { inserted: true, changed: true };
-  }
-
-  const prev = catalogRowToEntry(existing);
-  const changed = entryFingerprint(prev) !== entryFingerprint(entry);
-  await db.runAsync(
-    `UPDATE catalog SET
-      news_id = COALESCE(?, news_id),
-      name = ?, poster_url = COALESCE(?, poster_url),
-      year = COALESCE(?, year),
-      episodes_current = ?, episodes_total = ?, completion = ?,
-      categories_json = ?, translations_json = ?, voice_actors_json = ?,
-      rating = COALESCE(?, rating), rating_count = COALESCE(?, rating_count),
-      description = COALESCE(?, description),
-      age_rating = COALESCE(?, age_rating),
-      anime_type = COALESCE(?, anime_type),
-      dub_sub_label = COALESCE(?, dub_sub_label),
-      last_list_note = COALESCE(?, last_list_note),
-      scraped_at = ?
-     WHERE id = ?`,
-    [
-      entry.newsId,
-      entry.name,
-      entry.posterUrl,
-      entry.year,
-      entry.episodesCurrent,
-      entry.episodesTotal,
-      entry.completion,
-      categoriesJson,
-      translationsJson,
-      voiceJson,
-      entry.rating,
-      entry.ratingCount,
-      entry.description,
-      entry.ageRating,
-      entry.animeType,
-      entry.dubSubLabel,
-      entry.lastListNote,
-      entry.scrapedAt,
-      existing.id,
-    ],
-  );
-  return { inserted: false, changed };
+  existing: CatalogRow | undefined,
+): Promise<'inserted' | 'changed' | 'unchanged'> {
+  await db.runAsync(existing ? UPDATE_SQL : INSERT_SQL, [
+    entry.newsId,
+    entry.name,
+    entry.posterUrl,
+    entry.year,
+    entry.episodesCurrent,
+    entry.episodesTotal,
+    entry.completion,
+    JSON.stringify(entry.categories),
+    JSON.stringify(entry.translations),
+    JSON.stringify(entry.voiceActors),
+    entry.rating,
+    entry.ratingCount,
+    entry.description,
+    entry.ageRating,
+    entry.animeType,
+    entry.dubSubLabel,
+    entry.lastListNote,
+    entry.scrapedAt,
+    entry.url,
+  ]);
+  if (!existing) return 'inserted';
+  const same = entryFingerprint(catalogRowToEntry(existing)) === entryFingerprint(entry);
+  return same ? 'unchanged' : 'changed';
 }
 
 export async function upsertCatalogEntries(entries: CatalogEntry[]): Promise<{
@@ -141,10 +107,8 @@ export async function upsertCatalogEntries(entries: CatalogEntry[]): Promise<{
   changed: number;
   unchanged: number;
 }> {
-  let inserted = 0;
-  let changed = 0;
-  let unchanged = 0;
-  if (!entries.length) return { inserted, changed, unchanged };
+  const stats = { inserted: 0, changed: 0, unchanged: 0 };
+  if (!entries.length) return stats;
 
   // Last occurrence wins; duplicates would otherwise INSERT twice (UNIQUE violation).
   entries = [...new Map(entries.map((e) => [e.url, e])).values()];
@@ -158,14 +122,11 @@ export async function upsertCatalogEntries(entries: CatalogEntry[]): Promise<{
     const chunk = entries.slice(i, i + UPSERT_CHUNK);
     await withTransaction(async (tx) => {
       for (const entry of chunk) {
-        const r = await writeCatalogEntry(tx, entry, existing.get(entry.url) ?? null);
-        if (r.inserted) inserted += 1;
-        else if (r.changed) changed += 1;
-        else unchanged += 1;
+        stats[await writeCatalogEntry(tx, entry, existing.get(entry.url))] += 1;
       }
     });
   }
-  return { inserted, changed, unchanged };
+  return stats;
 }
 
 async function getCatalogRowsByUrls(urls: string[]): Promise<Map<string, CatalogRow>> {
@@ -225,6 +186,28 @@ export async function refreshCatalogEntryCount(): Promise<number> {
   const count = row?.c ?? 0;
   await setCatalogMeta({ entry_count: count });
   return count;
+}
+
+/** The whole catalog, but only what recommendations use: long texts stay in the database. */
+export async function listCatalogSummaries(): Promise<CatalogSummary[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<CatalogRow>(
+    `SELECT anitube_url, name, poster_url, year, completion, categories_json,
+            translations_json, rating, rating_count, anime_type
+     FROM catalog`,
+  );
+  return rows.map((row) => ({
+    url: row.anitube_url,
+    name: row.name,
+    posterUrl: row.poster_url,
+    year: row.year,
+    completion: row.completion,
+    categories: parseJsonArray(row.categories_json),
+    translations: parseJsonArray(row.translations_json),
+    rating: row.rating,
+    ratingCount: row.rating_count,
+    animeType: row.anime_type,
+  }));
 }
 
 /** Whole catalog, unsorted (skips the ORDER BY name sort when order doesn't matter). */

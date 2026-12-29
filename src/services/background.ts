@@ -1,39 +1,29 @@
 import * as BackgroundTask from 'expo-background-task';
 import * as TaskManager from 'expo-task-manager';
 import { MIN_BACKGROUND_INTERVAL_MS, isBackgroundCheckDue } from '../anitube/constants';
-import { getSetting, setSetting } from '../db/database';
+import { getSetting, setSetting } from '../db/settings';
 import { checkAllTitlesForUpdates } from './updater';
 
-export const BACKGROUND_UPDATE_TASK = 'ANITUBE_PERSONAL_UPDATE';
+const BACKGROUND_UPDATE_TASK = 'ANITUBE_PERSONAL_UPDATE';
 const BG_IMPL_KEY = 'background_task_impl';
 const INTERVAL_MINUTES = Math.ceil(MIN_BACKGROUND_INTERVAL_MS / 60_000);
 /** Changes with the interval, so existing installs register again with the new one. */
 const BG_IMPL = `expo-background-task:${INTERVAL_MINUTES}`;
 const LAST_RUN_KEY = 'last_background_check_at';
 
-let defined = false;
-
-/** Must run at module scope on app start (before registration / OS wake-ups). */
-export function defineBackgroundTask(): void {
-  if (defined) return;
-  defined = true;
-
-  TaskManager.defineTask(BACKGROUND_UPDATE_TASK, async () => {
-    try {
-      const now = Date.now();
-      if (!isBackgroundCheckDue(await getSetting(LAST_RUN_KEY), now)) {
-        return BackgroundTask.BackgroundTaskResult.Success;
-      }
+// At module scope: it must be defined on app start, before registration and OS wake-ups.
+TaskManager.defineTask(BACKGROUND_UPDATE_TASK, async () => {
+  try {
+    const now = Date.now();
+    if (isBackgroundCheckDue(await getSetting(LAST_RUN_KEY), now)) {
       await setSetting(LAST_RUN_KEY, new Date(now).toISOString());
       await checkAllTitlesForUpdates({ notify: true });
-      return BackgroundTask.BackgroundTaskResult.Success;
-    } catch {
-      return BackgroundTask.BackgroundTaskResult.Failed;
     }
-  });
-}
-
-defineBackgroundTask();
+    return BackgroundTask.BackgroundTaskResult.Success;
+  } catch {
+    return BackgroundTask.BackgroundTaskResult.Failed;
+  }
+});
 
 export async function registerBackgroundUpdates(): Promise<void> {
   const status = await BackgroundTask.getStatusAsync();

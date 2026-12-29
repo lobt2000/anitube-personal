@@ -1,7 +1,8 @@
 import { postMyListStatus } from '../anitube/fetch';
 import { siteStatusId } from '../anitube/myLists';
 import { titleNewsId } from '../anitube/parser';
-import { getDb, getTitleById, setTitleStatus } from '../db/database';
+import { getDb } from '../db/connection';
+import { getTitleById, setTitleStatus } from '../db/titles';
 import {
   countSiteQueue,
   enqueueSiteStatus,

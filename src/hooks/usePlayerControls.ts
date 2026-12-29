@@ -7,7 +7,8 @@ import {
   type TracksMessage,
 } from '../anitube/playerControls';
 import { newsIdFromUrl, titleNewsId } from '../anitube/parser';
-import { getSetting, savePlayPosition, saveTrack, setSetting } from '../db/database';
+import { getSetting, setSetting } from '../db/settings';
+import { savePlayPosition, saveTrack } from '../db/titles';
 import type { TitleRow } from '../db/types';
 import { isNearEnd, parseSpeed, type SleepOption } from '../lib/playerOptions';
 import { latestEpisode, nextEpisode, parseLabels, startPosition } from '../lib/tracks';

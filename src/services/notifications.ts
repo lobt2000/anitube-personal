@@ -4,7 +4,7 @@ import {
   AIRING_REMINDER_DELAY_MS,
   type TrackedAiring,
 } from '../anihub/schedulePriority';
-import { getSetting, setSetting } from '../db/database';
+import { getSetting, setSetting } from '../db/settings';
 import {
   buildUpdateNotificationContent,
   type UpdateNotice,

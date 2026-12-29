@@ -4,7 +4,8 @@ import type { TrackPosition } from '../anitube/playerControls';
 import { buildPlayerShell, shellUrl } from '../anitube/playerShell';
 import type { PlaylistTrack } from '../anitube/playlist';
 import { newsIdFromUrl } from '../anitube/parser';
-import { getSetting, getTitleById, setSetting } from '../db/database';
+import { getSetting, setSetting } from '../db/settings';
+import { getTitleById } from '../db/titles';
 import { chooseStart } from '../lib/appPlayer';
 import { parseLabels } from '../lib/tracks';
 import { TRACK_KEY } from './usePlayerControls';
@@ -34,8 +35,10 @@ async function openApp(titleId: number | null, url: string): Promise<PlayerView>
     fetchPlaylist(url),
   ]);
   const watched = title?.watched_episode ?? 0;
+  const own = parseLabels(title?.track_json);
   const choice = chooseStart(tracks, {
-    labels: parseLabels(title?.track_json) ?? parseLabels(usual),
+    labels: own ?? parseLabels(usual),
+    own: own != null,
     watched,
     playEpisode: title?.play_episode ?? 0,
     playTime: title?.play_time ?? 0,

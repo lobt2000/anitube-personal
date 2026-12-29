@@ -4,18 +4,20 @@ import {
   ActivityIndicator,
   FlatList,
   Keyboard,
-  Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { fetchAnimeMetadata, searchAnime } from '../anitube/fetch';
 import { STATUS_LABELS } from '../anitube/lists';
 import { newsIdFromUrl, titleNewsId } from '../anitube/parser';
+import { Button } from '../components/Button';
+import { CARD_TEXT_INSET, CardButton } from '../components/CardButton';
 import { ListSeparator } from '../components/ListSeparator';
+import { screenStyles } from '../components/screenStyles';
+import { TextField } from '../components/TextField';
 import { TitleCard } from '../components/TitleCard';
-import { listTitles } from '../db/database';
+import { listTitles } from '../db/titles';
 import type { ParsedAnime, SearchResult, TitleRow, TitleStatus } from '../db/types';
 import { asLink } from '../lib/animeLink';
 import { describeSiteError, errorMessage } from '../lib/errorMessage';
@@ -109,27 +111,20 @@ export function AddScreen() {
 
   return (
     <View style={styles.container}>
-      <TextInput
+      <TextField
         value={query}
         onChangeText={setQuery}
         placeholder="Назва або посилання на AniTube"
         accessibilityLabel="Назва або посилання на AniTube"
-        placeholderTextColor={colors.textMuted}
-        autoCapitalize="none"
-        autoCorrect={false}
         clearButtonMode="while-editing"
         returnKeyType="search"
-        style={styles.input}
         onSubmitEditing={() => void onSearch()}
       />
-      <Pressable
-        style={[styles.button, (searching || !query.trim()) && styles.disabled]}
+      <Button
+        label="Знайти"
         disabled={searching || !query.trim()}
         onPress={() => void onSearch()}
-        accessibilityRole="button"
-      >
-        <Text style={styles.buttonText}>Знайти</Text>
-      </Pressable>
+      />
 
       {searching ? (
         <ActivityIndicator color={colors.accent} style={{ marginTop: spacing.md }} />
@@ -142,7 +137,7 @@ export function AddScreen() {
         data={results}
         keyExtractor={(item) => item.url}
         style={{ marginTop: spacing.md }}
-        contentContainerStyle={styles.list}
+        contentContainerStyle={screenStyles.list}
         // The first tap on a button works even with the keyboard open.
         keyboardShouldPersistTaps="handled"
         ItemSeparatorComponent={ListSeparator}
@@ -171,18 +166,13 @@ export function AddScreen() {
                   <Text style={styles.inList}>Додаю…</Text>
                 ) : (
                   (['watching', 'planned'] as const).map((status) => (
-                    <Pressable
+                    <CardButton
                       key={status}
-                      style={[styles.actionBtn, addingUrl != null && styles.disabled]}
+                      label={status === 'watching' ? 'Дивлюсь' : 'В план'}
+                      accessibilityLabel={`Додати «${item.name}» у «${STATUS_LABELS[status]}»`}
                       disabled={addingUrl != null}
                       onPress={() => void add(item, status)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Додати «${item.name}» у «${STATUS_LABELS[status]}»`}
-                    >
-                      <Text style={styles.actionText}>
-                        {status === 'watching' ? 'Дивлюсь' : 'В план'}
-                      </Text>
-                    </Pressable>
+                    />
                   ))
                 )}
               </View>
@@ -201,38 +191,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,
   },
-  input: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    color: colors.text,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
-    marginBottom: spacing.sm,
-  },
-  button: {
-    backgroundColor: colors.accent,
-    borderRadius: 12,
-    paddingVertical: 12,
-    alignItems: 'center',
-  },
-  disabled: {
-    opacity: 0.5,
-  },
-  buttonText: {
-    color: colors.text,
-    fontWeight: '700',
-  },
   message: {
     color: colors.accent,
     marginTop: spacing.sm,
   },
   error: {
     color: colors.danger,
-  },
-  list: {
-    paddingBottom: spacing.xl,
   },
   cardBlock: {
     gap: spacing.xs,
@@ -242,20 +206,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
     minHeight: 36,
-    paddingLeft: 64 + spacing.md,
-  },
-  actionBtn: {
-    backgroundColor: colors.surface,
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  actionText: {
-    color: colors.text,
-    fontSize: 13,
-    fontWeight: '600',
+    paddingLeft: CARD_TEXT_INSET,
   },
   inList: {
     color: colors.accent,

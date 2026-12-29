@@ -13,7 +13,7 @@
  *  4. MMR re-ranking trades a little relevance for variety in the final list.
  */
 import { compareUk } from '../lib/collate';
-import type { CatalogEntry } from '../db/types';
+import type { CatalogSummary } from '../db/types';
 
 export const WEIGHTS = {
   watching: 2,
@@ -35,9 +35,9 @@ export const WEIGHTS = {
   recencyTauDays: 90,
 } as const;
 
-export const MAX_REASON_SOURCES = 3;
-export const MAX_REASON_SHARED_GENRES = 3;
-export const MAX_REASON_TRANSLATIONS = 2;
+const MAX_REASON_SOURCES = 3;
+const MAX_REASON_SHARED_GENRES = 3;
+const MAX_REASON_TRANSLATIONS = 2;
 
 /** Score components; penalties are stored as negative values. */
 export const PART_KEYS = [
@@ -70,26 +70,36 @@ export function totalScore(parts: ScoreParts, m: Multipliers): number {
 /** Token → informativeness weight (inverse document frequency). */
 export type TokenWeights = Map<string, number>;
 
-export type Features = {
+/** A set of tokens with their weights worked out once: comparing two allocates nothing. */
+export type TokenSet = {
+  tokens: Set<string>;
+  list: string[];
+  weights: number[];
+  /** Sum of `weights`. */
+  mass: number;
+};
+
+/** A title from the user's lists that candidates are compared with. */
+export type Anchor = {
+  name: string;
+  weight: number;
   categories: Set<string>;
   translations: Set<string>;
   animeType: string | null;
   completion: string | null;
-};
-
-export type Anchor = Features & {
-  name: string;
-  weight: number;
   year: number | null;
 };
 
+type Source = { name: string; contrib: number };
+
 export type Scored = {
-  entry: CatalogEntry;
+  entry: CatalogSummary;
   score: number;
   parts: ScoreParts;
-  sources: { name: string; contrib: number }[];
-  sharedGenres: string[];
-  sharedTranslations: string[];
+  /** The strongest ones, best first. */
+  sources: Source[];
+  /** False when it is known only from a «similar» signal, not from comparing it with the lists. */
+  fromLists: boolean;
 };
 
 /**
@@ -116,22 +126,21 @@ function tokenWeight(weights: TokenWeights, token: string): number {
   return weights.get(token) ?? 1;
 }
 
-/**
- * Σ w(g) over A∩B / Σ w(g) over A∪B. Equals plain Jaccard when all weights are 1.
- * Works on pre-built Sets so the hot loop allocates nothing.
- */
-export function weightedJaccard(a: Set<string>, b: Set<string>, weights: TokenWeights): number {
-  if (!a.size || !b.size) return 0;
+export function tokenSet(tokens: Iterable<string>, weights: TokenWeights): TokenSet {
+  const set = new Set(tokens);
+  const list = [...set];
+  const own = list.map((token) => tokenWeight(weights, token));
+  return { tokens: set, list, weights: own, mass: own.reduce((sum, w) => sum + w, 0) };
+}
+
+/** Σ w(g) over A∩B / Σ w(g) over A∪B. Equals plain Jaccard when all weights are 1. */
+export function weightedJaccard(a: TokenSet, b: TokenSet): number {
+  const [small, big] = a.list.length <= b.list.length ? [a, b] : [b, a];
   let inter = 0;
-  let union = 0;
-  for (const g of a) {
-    const w = tokenWeight(weights, g);
-    union += w;
-    if (b.has(g)) inter += w;
+  for (let i = 0; i < small.list.length; i++) {
+    if (big.tokens.has(small.list[i])) inter += small.weights[i];
   }
-  if (inter === 0) return 0;
-  for (const g of b) if (!a.has(g)) union += tokenWeight(weights, g);
-  return inter / union;
+  return inter === 0 ? 0 : inter / (a.mass + b.mass - inter);
 }
 
 /**
@@ -167,20 +176,6 @@ function intersect(a: Set<string>, b: Set<string>, cap: number): string[] {
   return out;
 }
 
-export function toFeatures(e: {
-  categories: string[];
-  translations: string[];
-  animeType: string | null;
-  completion: string | null;
-}): Features {
-  return {
-    categories: new Set(e.categories),
-    translations: new Set(e.translations),
-    animeType: e.animeType,
-    completion: e.completion,
-  };
-}
-
 /** 1 + up to 50% for titles opened recently in the app; 1 when never opened. */
 export function recencyMultiplier(lastOpenedIso: string | null | undefined, now = Date.now()): number {
   if (!lastOpenedIso) return 1;
@@ -190,7 +185,7 @@ export function recencyMultiplier(lastOpenedIso: string | null | undefined, now 
   return 1 + WEIGHTS.recencyMaxBoost * Math.exp(-days / WEIGHTS.recencyTauDays);
 }
 
-export function ratingBoost(
+function ratingBoost(
   rating: number | null | undefined,
   ratingCount: number | null | undefined,
 ): number {
@@ -198,7 +193,7 @@ export function ratingBoost(
   return Math.min(2, (rating / 10) * Math.log10(ratingCount + 1));
 }
 
-export function yearProximityBoost(
+function yearProximityBoost(
   candidateYear: number | null | undefined,
   anchorYears: number[],
 ): number {
@@ -211,84 +206,113 @@ export function yearProximityBoost(
   return best <= WEIGHTS.yearProximityYears ? WEIGHTS.yearProximityBoost : 0;
 }
 
-export type ScoringContext = {
+export type ScoringInput = {
   anchors: Anchor[];
-  anchorYears: number[];
+  /** Genres of dropped titles and of hidden recommendations. */
   dropped: Set<string>[];
   hidden: Set<string>[];
   /** Genre IDF */
   weights: TokenWeights;
   /** Dub-team IDF (optional; flat weights when absent) */
   translationWeights?: TokenWeights;
-  /** meanWeight(translationWeights), computed once per build instead of per candidate. */
-  translationMean?: number;
   multipliers?: Multipliers;
 };
 
-type AnchorPart = {
+export type ScoringContext = {
+  anchors: { anchor: Anchor; categories: TokenSet }[];
+  anchorYears: number[];
+  dropped: TokenSet[];
+  hidden: TokenSet[];
+  weights: TokenWeights;
+  /** relativeTokenWeight of every dub team; null = flat weights. */
+  teamWeights: Map<string, number> | null;
+  multipliers: Multipliers;
+};
+
+/** Everything that is the same for all candidates, worked out once per build. */
+export function createScoringContext(input: ScoringInput): ScoringContext {
+  const { anchors, weights, translationWeights } = input;
+  let teamWeights: ScoringContext['teamWeights'] = null;
+  if (translationWeights) {
+    const mean = meanWeight(translationWeights);
+    const teams = new Set([
+      ...translationWeights.keys(),
+      ...anchors.flatMap((a) => [...a.translations]),
+    ]);
+    teamWeights = new Map(
+      [...teams].map((team) => [team, relativeTokenWeight(translationWeights, mean, team)]),
+    );
+  }
+  const negatives = (sets: Set<string>[]) =>
+    sets.filter((set) => set.size > 0).map((set) => tokenSet(set, weights));
+  return {
+    anchors: anchors.map((anchor) => ({
+      anchor,
+      categories: tokenSet(anchor.categories, weights),
+    })),
+    // Only the nearest year counts, so duplicates are dropped.
+    anchorYears: [...new Set(anchors.map((a) => a.year).filter((y): y is number => y != null))],
+    dropped: negatives(input.dropped),
+    hidden: negatives(input.hidden),
+    weights,
+    teamWeights,
+    multipliers: input.multipliers ?? neutralMultipliers(),
+  };
+}
+
+type Match = {
+  anchor: Anchor;
   genre: number;
   translation: number;
   type: number;
   completion: number;
-  sharedGenres: string[];
   sharedTranslations: string[];
+  /** What it adds to the score, multipliers included. */
+  contrib: number;
 };
 
-export function scoreAgainstAnchor(
-  candidate: Features,
-  anchor: Anchor,
-  weights: TokenWeights,
-  translationWeights?: TokenWeights,
-  translationMean = 1,
-): AnchorPart {
-  const w = anchor.weight;
-  const jac = weightedJaccard(candidate.categories, anchor.categories, weights);
+const NONE: string[] = [];
 
-  const sharedTranslations = intersect(
-    candidate.translations,
-    anchor.translations,
-    WEIGHTS.maxSharedTranslations,
-  );
-  let translation = 0;
-  for (const t of sharedTranslations) {
-    const rel = translationWeights
-      ? relativeTokenWeight(translationWeights, translationMean, t)
-      : 1;
-    translation += WEIGHTS.translationPerShared * rel * w;
+/** Compare a candidate with every anchor. `match` is reused between calls: copy what you keep. */
+function forEachMatch(
+  entry: CatalogSummary,
+  categories: TokenSet,
+  ctx: ScoringContext,
+  visit: (match: Readonly<Match>) => void,
+): void {
+  const m = ctx.multipliers;
+  const translations = new Set(entry.translations);
+  const { animeType } = entry;
+  const completion = entry.completion === 'unknown' ? null : entry.completion;
+  const match = {} as Match;
+
+  for (const { anchor, categories: anchorCategories } of ctx.anchors) {
+    const w = anchor.weight;
+    match.anchor = anchor;
+    match.genre = weightedJaccard(categories, anchorCategories) * WEIGHTS.genre * w;
+    match.sharedTranslations =
+      translations.size && anchor.translations.size
+        ? intersect(translations, anchor.translations, WEIGHTS.maxSharedTranslations)
+        : NONE;
+    match.translation = 0;
+    for (const team of match.sharedTranslations) {
+      match.translation += WEIGHTS.translationPerShared * (ctx.teamWeights?.get(team) ?? 1) * w;
+    }
+    match.type = animeType && animeType === anchor.animeType ? WEIGHTS.sameType * w : 0;
+    match.completion =
+      completion && completion === anchor.completion ? WEIGHTS.sameCompletion * w : 0;
+    match.contrib =
+      match.genre * m.genre +
+      match.translation * m.translation +
+      match.type * m.type +
+      match.completion * m.completion;
+    if (match.contrib > 0) visit(match);
   }
-
-  const type =
-    candidate.animeType && candidate.animeType === anchor.animeType ? WEIGHTS.sameType * w : 0;
-  const completion =
-    candidate.completion &&
-    candidate.completion !== 'unknown' &&
-    candidate.completion === anchor.completion
-      ? WEIGHTS.sameCompletion * w
-      : 0;
-
-  return {
-    genre: jac * WEIGHTS.genre * w,
-    translation,
-    type,
-    completion,
-    // Reason text is only needed when the genres actually overlap.
-    sharedGenres:
-      jac > 0 ? intersect(candidate.categories, anchor.categories, MAX_REASON_SHARED_GENRES) : [],
-    sharedTranslations: sharedTranslations.slice(0, MAX_REASON_TRANSLATIONS),
-  };
 }
 
-export function negativePenalty(
-  candidate: Features,
-  negatives: Set<string>[],
-  perHit: number,
-  weights: TokenWeights,
-): number {
+function negativePenalty(candidate: TokenSet, negatives: TokenSet[], perHit: number): number {
   let penalty = 0;
-  for (const cats of negatives) {
-    const jac = weightedJaccard(candidate.categories, cats, weights);
-    if (jac > 0) penalty += jac * perHit;
-  }
+  for (const set of negatives) penalty += weightedJaccard(candidate, set) * perHit;
   return penalty;
 }
 
@@ -300,47 +324,66 @@ export function topByCount(bag: Map<string, number>, cap: number): string[] {
     .map(([k]) => k);
 }
 
-export function scoreCandidate(entry: CatalogEntry, ctx: ScoringContext): Scored | null {
-  const m = ctx.multipliers ?? neutralMultipliers();
-  const trMean =
-    ctx.translationMean ?? (ctx.translationWeights ? meanWeight(ctx.translationWeights) : 1);
-  const features = toFeatures(entry);
-  const parts = emptyParts();
-  const sources: { name: string; contrib: number }[] = [];
-  const genreBag = new Map<string, number>();
-  const translationBag = new Map<string, number>();
-
-  for (const anchor of ctx.anchors) {
-    const p = scoreAgainstAnchor(features, anchor, ctx.weights, ctx.translationWeights, trMean);
-    const contrib =
-      p.genre * m.genre + p.translation * m.translation + p.type * m.type + p.completion * m.completion;
-    if (contrib <= 0) continue;
-    parts.genre += p.genre;
-    parts.translation += p.translation;
-    parts.type += p.type;
-    parts.completion += p.completion;
-    sources.push({ name: anchor.name, contrib });
-    for (const g of p.sharedGenres) genreBag.set(g, (genreBag.get(g) ?? 0) + 1);
-    for (const t of p.sharedTranslations) translationBag.set(t, (translationBag.get(t) ?? 0) + 1);
+/** Keep the `MAX_REASON_SOURCES` strongest, best first; of equals the earlier one stays ahead. */
+function addSource(sources: Source[], name: string, contrib: number): void {
+  if (sources.length === MAX_REASON_SOURCES) {
+    if (contrib <= sources[sources.length - 1].contrib) return;
+    sources.pop();
   }
+  let at = sources.length;
+  while (at > 0 && sources[at - 1].contrib < contrib) at -= 1;
+  sources.splice(at, 0, { name, contrib });
+}
+
+/** Runs for the whole catalog; the texts for the few titles shown come from sharedWithLists. */
+export function scoreCandidate(entry: CatalogSummary, ctx: ScoringContext): Scored | null {
+  const categories = tokenSet(entry.categories, ctx.weights);
+  const parts = emptyParts();
+  const sources: Source[] = [];
+
+  forEachMatch(entry, categories, ctx, (match) => {
+    parts.genre += match.genre;
+    parts.translation += match.translation;
+    parts.type += match.type;
+    parts.completion += match.completion;
+    addSource(sources, match.anchor.name, match.contrib);
+  });
   if (!sources.length) return null;
 
   parts.rating = ratingBoost(entry.rating, entry.ratingCount);
   parts.year = yearProximityBoost(entry.year, ctx.anchorYears);
-  parts.dropped = -negativePenalty(features, ctx.dropped, WEIGHTS.droppedPenalty, ctx.weights);
-  parts.hidden = -negativePenalty(features, ctx.hidden, WEIGHTS.hiddenPenalty, ctx.weights);
+  parts.dropped = -negativePenalty(categories, ctx.dropped, WEIGHTS.droppedPenalty);
+  parts.hidden = -negativePenalty(categories, ctx.hidden, WEIGHTS.hiddenPenalty);
 
-  const score = totalScore(parts, m);
-  if (score <= 0) return null;
+  const score = totalScore(parts, ctx.multipliers);
+  return score > 0 ? { entry, score, parts, sources, fromLists: true } : null;
+}
 
-  sources.sort((a, b) => b.contrib - a.contrib);
+export type Shared = { genres: string[]; translations: string[] };
+
+/** The genres and dub teams a recommendation shares with the user's titles most often. */
+export function sharedWithLists(scored: Scored, ctx: ScoringContext): Shared {
+  const genres = new Map<string, number>();
+  const translations = new Map<string, number>();
+  const count = (bag: Map<string, number>, key: string) => bag.set(key, (bag.get(key) ?? 0) + 1);
+  if (scored.fromLists) {
+    const categories = tokenSet(scored.entry.categories, ctx.weights);
+    forEachMatch(scored.entry, categories, ctx, ({ anchor, sharedTranslations }) => {
+      for (const genre of intersect(
+        categories.tokens,
+        anchor.categories,
+        MAX_REASON_SHARED_GENRES,
+      )) {
+        count(genres, genre);
+      }
+      for (const team of sharedTranslations.slice(0, MAX_REASON_TRANSLATIONS)) {
+        count(translations, team);
+      }
+    });
+  }
   return {
-    entry,
-    score,
-    parts,
-    sources: sources.slice(0, MAX_REASON_SOURCES),
-    sharedGenres: topByCount(genreBag, MAX_REASON_SHARED_GENRES),
-    sharedTranslations: topByCount(translationBag, MAX_REASON_TRANSLATIONS),
+    genres: topByCount(genres, MAX_REASON_SHARED_GENRES),
+    translations: topByCount(translations, MAX_REASON_TRANSLATIONS),
   };
 }
 
@@ -350,7 +393,7 @@ export function addSimilarBoost(
   url: string,
   boost: number,
   sourceName: string | null,
-  fallbackEntry: () => CatalogEntry,
+  fallbackEntry: () => CatalogSummary,
   options?: { part?: 'similar' | 'mal'; multipliers?: Multipliers },
 ): void {
   const part = options?.part ?? 'similar';
@@ -374,8 +417,7 @@ export function addSimilarBoost(
     score: effective,
     parts,
     sources: sourceName ? [{ name: sourceName, contrib: effective }] : [],
-    sharedGenres: [],
-    sharedTranslations: [],
+    fromLists: false,
   });
 }
 
@@ -398,7 +440,7 @@ export function mmrRerank(
   const pool = ranked.slice(0, Math.max(limit * poolFactor, limit));
   if (pool.length <= 1) return pool.slice(0, limit);
   const maxScore = Math.max(...pool.map((s) => s.score), 1e-9);
-  const catSets = pool.map((s) => new Set(s.entry.categories));
+  const catSets = pool.map((s) => tokenSet(s.entry.categories, weights));
   const maxSim = new Array<number>(pool.length).fill(0);
   const used = new Array<boolean>(pool.length).fill(false);
   const picked: Scored[] = [];
@@ -422,7 +464,7 @@ export function mmrRerank(
     for (let i = 0; i < pool.length; i++) {
       if (used[i]) continue;
       // Item-item similarity: genre overlap plus a small same-type term.
-      const g = weightedJaccard(catSets[i], catSets[best], weights);
+      const g = weightedJaccard(catSets[i], catSets[best]);
       const t = chosen.animeType && chosen.animeType === pool[i].entry.animeType ? 1 : 0;
       const sim = 0.8 * g + 0.2 * t;
       if (sim > maxSim[i]) maxSim[i] = sim;
@@ -436,7 +478,7 @@ export function mmrRerank(
 
 export type FeedbackSample = { label: 0 | 1; parts: Partial<ScoreParts> };
 
-export const MIN_FEEDBACK_PER_CLASS = 5;
+const MIN_FEEDBACK_PER_CLASS = 5;
 /** Pseudo-count: with n samples the learned effect is scaled by n / (n + PRIOR). */
 const FEEDBACK_PRIOR = 20;
 
@@ -477,17 +519,22 @@ export function learnMultipliers(samples: FeedbackSample[]): Multipliers {
 
 // ---------------------------------------------------------------------------
 
-export function formatReason(scored: Scored, categories: string[], similarNote?: string): string {
+export function formatReason(
+  scored: Scored,
+  shared: Shared,
+  categories: string[],
+  similarNote?: string,
+): string {
   const parts: string[] = [];
   const names = scored.sources.map((s) => `«${s.name}»`).join(', ');
   parts.push(names ? `Схоже на ${names}` : 'Схожий профіль');
-  if (scored.sharedGenres.length) {
-    parts.push(`спільні: ${scored.sharedGenres.join(', ')}`);
+  if (shared.genres.length) {
+    parts.push(`спільні: ${shared.genres.join(', ')}`);
   } else if (categories.length) {
     parts.push(`жанри: ${categories.slice(0, 3).join(', ')}`);
   }
-  if (scored.sharedTranslations.length) {
-    parts.push(`переклад: ${scored.sharedTranslations.join(', ')}`);
+  if (shared.translations.length) {
+    parts.push(`переклад: ${shared.translations.join(', ')}`);
   }
   if (scored.entry.rating != null) {
     parts.push(`рейтинг ${scored.entry.rating.toFixed(1)}`);
@@ -498,26 +545,17 @@ export function formatReason(scored: Scored, categories: string[], similarNote?:
 
 /** Minimal catalog entry for a title known only from a «similar» list. */
 export function stubEntry(
-  partial: Partial<CatalogEntry> & { url: string; name: string },
-): CatalogEntry {
+  partial: Partial<CatalogSummary> & { url: string; name: string },
+): CatalogSummary {
   return {
-    newsId: null,
     posterUrl: null,
     year: null,
-    episodesCurrent: 0,
-    episodesTotal: null,
     completion: 'unknown',
     categories: [],
     translations: [],
-    voiceActors: [],
     rating: null,
     ratingCount: null,
-    description: null,
-    ageRating: null,
     animeType: null,
-    dubSubLabel: null,
-    lastListNote: null,
-    scrapedAt: new Date().toISOString(),
     ...partial,
   };
 }

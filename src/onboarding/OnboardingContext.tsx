@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { setSetting } from '../db/database';
+import { setSetting } from '../db/settings';
 
 type OnboardingValue = {
   onboarded: boolean;

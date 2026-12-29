@@ -18,7 +18,7 @@ export type ListCard = {
 export type ListPage = { items: SearchResult[]; hasNext: boolean };
 
 /** Hard stop per list, far above any real list (~10 titles per page). */
-export const LIST_PAGE_CAP = 60;
+const LIST_PAGE_CAP = 60;
 
 /** Episode counts from every page of the given lists, keyed by news id. */
 export async function collectListCards(
@@ -59,7 +59,7 @@ export async function collectListCards(
  * The dub the user watches is behind the title's released episodes, so its next one may
  * be out by now. Only the title's own page says so: list pages count any team's episode.
  */
-export function awaitsDub(row: TitleRow, released: number): boolean {
+function awaitsDub(row: TitleRow, released: number): boolean {
   return row.track_json != null && row.dub_episodes > 0 && row.dub_episodes < released;
 }
 

@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Button } from '../components/Button';
+import { TextField } from '../components/TextField';
 import { useListImport } from '../hooks/useListImport';
 import { useOnboarding } from '../onboarding/OnboardingContext';
 import { success } from '../services/haptics';
@@ -81,22 +83,19 @@ export function WelcomeScreen() {
         ) : null}
         <Text style={styles.title}>Сповіщати про нові серії?</Text>
         <View style={styles.actions}>
-          <Pressable
-            style={[styles.button, finishing && styles.disabled]}
+          <Button
+            label="Дозволити"
+            size="large"
+            disabled={finishing}
             onPress={() => void finish(true)}
+          />
+          <Button
+            label="Не зараз"
+            kind="secondary"
+            size="large"
             disabled={finishing}
-            accessibilityRole="button"
-          >
-            <Text style={styles.buttonText}>Дозволити</Text>
-          </Pressable>
-          <Pressable
-            style={[styles.button, styles.secondary, finishing && styles.disabled]}
             onPress={() => void finish(false)}
-            disabled={finishing}
-            accessibilityRole="button"
-          >
-            <Text style={styles.buttonText}>Не зараз</Text>
-          </Pressable>
+          />
         </View>
       </View>
     );
@@ -107,29 +106,23 @@ export function WelcomeScreen() {
       <Text style={styles.title}>Вітаємо в AniTube Personal</Text>
       <Text style={styles.subtitle}>Відстежуйте нові серії зі своїх списків AniTube.</Text>
 
-      <TextInput
+      <TextField
         value={username}
         onChangeText={setUsername}
         placeholder="нік або посилання на профіль"
         accessibilityLabel="Нік AniTube"
-        placeholderTextColor={colors.textMuted}
-        autoCapitalize="none"
-        autoCorrect={false}
         editable={!importing}
-        style={styles.input}
         returnKeyType="go"
         onSubmitEditing={() => {
           if (!importing) onImport();
         }}
       />
-      <Pressable
-        style={[styles.button, importing && styles.disabled]}
-        onPress={onImport}
+      <Button
+        label="Імпортувати мої списки"
+        size="large"
         disabled={importing}
-        accessibilityRole="button"
-      >
-        <Text style={styles.buttonText}>Імпортувати мої списки</Text>
-      </Pressable>
+        onPress={onImport}
+      />
 
       {nothingFound ? (
         <Text style={styles.warning}>
@@ -174,34 +167,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 22,
     marginBottom: spacing.xl,
-  },
-  input: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    color: colors.text,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
-    marginBottom: spacing.sm,
-  },
-  button: {
-    backgroundColor: colors.accent,
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  secondary: {
-    backgroundColor: colors.accentSoft,
-  },
-  disabled: {
-    opacity: 0.5,
-  },
-  buttonText: {
-    color: colors.text,
-    fontWeight: '700',
-    fontSize: 15,
-    textAlign: 'center',
   },
   actions: {
     gap: spacing.sm,

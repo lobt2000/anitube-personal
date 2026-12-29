@@ -1,6 +1,7 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { colors, spacing } from '../theme';
 import { BottomSheet } from './BottomSheet';
+import { Button } from './Button';
 import { Chip } from './Chip';
 
 export type RecFilters = { ongoingOnly: boolean; genre: string | null; type: string | null };
@@ -43,21 +44,14 @@ export function RecFilterSheet({
       onClose={onClose}
       footer={
         <View style={styles.footer}>
-          <Pressable
-            style={[styles.button, countRecFilters(value) === 0 && styles.disabled]}
+          <Button
+            label="Скинути"
+            kind="secondary"
             disabled={countRecFilters(value) === 0}
             onPress={() => onChange(NO_REC_FILTERS)}
-            accessibilityRole="button"
-          >
-            <Text style={styles.buttonText}>Скинути</Text>
-          </Pressable>
-          <Pressable
-            style={[styles.button, styles.primary]}
-            onPress={onClose}
-            accessibilityRole="button"
-          >
-            <Text style={styles.buttonText}>Показати: {matches}</Text>
-          </Pressable>
+            style={styles.button}
+          />
+          <Button label={`Показати: ${matches}`} onPress={onClose} style={styles.button} />
         </View>
       }
     >
@@ -114,19 +108,5 @@ const styles = StyleSheet.create({
   },
   button: {
     flex: 1,
-    alignItems: 'center',
-    backgroundColor: colors.accentSoft,
-    borderRadius: 12,
-    paddingVertical: 12,
-  },
-  primary: {
-    backgroundColor: colors.accent,
-  },
-  disabled: {
-    opacity: 0.5,
-  },
-  buttonText: {
-    color: colors.text,
-    fontWeight: '700',
   },
 });

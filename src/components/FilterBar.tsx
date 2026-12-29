@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ComponentRef } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
-import type { FilterCounts } from '../db/database';
+import type { FilterCounts } from '../db/titles';
 import { LIST_FILTERS, type ListFilter } from '../lib/listFilter';
 import { spacing } from '../theme';
 import { Chip } from './Chip';

@@ -73,7 +73,7 @@ assert.deepEqual(parsePlaylist('null'), []);
 // ---- What to open ----
 
 const dub = (team: string, player: string) => ['ОЗВУЧЕННЯ', team, `ПЛЕЄР ${player}`];
-const none = { labels: null, watched: 0, playEpisode: 0, playTime: 0 };
+const none = { labels: null, own: false, watched: 0, playEpisode: 0, playTime: 0 };
 const app = (id: string, index: number, resumeAt = 0) => ({
   on: 'app',
   start: { id, index, resumeAt },
@@ -97,11 +97,25 @@ assert.deepEqual(
   chooseStart(tracks, { ...first, watched: 4, playEpisode: 5, playTime: 300 }),
   app('0_1_0_0', 2),
 );
-// Moon: the same team's other player, else AniTube's page
+// Moon: the same team's other player, else AniTube's page for the dub this title is watched in
 assert.deepEqual(chooseStart(tracks, { ...none, labels: dub('Перша', 'MOON') }), app('0_1_0_0', 0));
-assert.deepEqual(chooseStart(tracks, { ...none, labels: dub('Друга & Co', 'MOON'), watched: 1 }), {
+const second = { ...none, labels: dub('Друга & Co', 'MOON') };
+assert.deepEqual(chooseStart(tracks, { ...second, own: true, watched: 1 }), {
   on: 'site',
   start: { id: '0_1_1_0', index: 1 },
+});
+// Only usual in other titles: the app's player was chosen, so another dub plays here
+assert.deepEqual(chooseStart(tracks, second), app('0_1_0_0', 0));
+// The usual team is not on this title at all: a stranger's Moon dub is no reason to leave
+const moonFirst = [tracks[0], tracks[3], tracks[1]];
+for (const own of [false, true]) {
+  const absent = { ...none, own, labels: dub('Третя', 'MOON') };
+  assert.deepEqual(chooseStart(moonFirst, absent), app('0_1_0_0', 0));
+}
+// Subtitles never replace a dub
+assert.deepEqual(chooseStart([tracks[0], tracks[3]], second), {
+  on: 'site',
+  start: { id: '0_1_1_0', index: 0 },
 });
 assert.deepEqual(chooseStart(tracks.slice(2), none), {
   on: 'site',

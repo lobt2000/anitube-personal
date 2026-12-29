@@ -106,18 +106,6 @@ export function parseMyListsPayload(raw: string): { newsId: string; status: Titl
   return out;
 }
 
-export function extractUsernameFromHtml(html: string): string | null {
-  const alt = html.match(/class="log_links"[\s\S]{0,400}?<a[^>]+href="([^"]*\/user\/[^"]+)"/i);
-  const fromLoginBlock = alt ? usernameFromUrl(alt[1]) : null;
-  if (fromLoginBlock) return fromLoginBlock;
-
-  for (const m of html.matchAll(/href="([^"]*\/user\/[^"]+)"/gi)) {
-    const name = usernameFromUrl(m[1]);
-    if (name) return name;
-  }
-  return null;
-}
-
 export function isLoggedInHtml(html: string): boolean {
   return /logout|вийти|action=logout|do=logout/i.test(html)
     || /\/user\/[^"']+/i.test(html) && !/Авторизація на сайті/i.test(html);
