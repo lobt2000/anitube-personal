@@ -106,6 +106,21 @@ export interface CatalogEntry {
   scrapedAt: string;
 }
 
+/** What recommendations need to know about a catalog title. */
+export type CatalogSummary = Pick<
+  CatalogEntry,
+  | 'url'
+  | 'name'
+  | 'posterUrl'
+  | 'year'
+  | 'completion'
+  | 'categories'
+  | 'translations'
+  | 'rating'
+  | 'ratingCount'
+  | 'animeType'
+>;
+
 export interface CatalogRow {
   id: number;
   news_id: string | null;

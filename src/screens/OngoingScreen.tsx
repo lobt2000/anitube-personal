@@ -16,29 +16,28 @@ import {
   RefreshControl,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { ListSeparator } from '../components/ListSeparator';
 import { EmptyState } from '../components/EmptyState';
 import { FilterBar } from '../components/FilterBar';
+import { listContent, screenStyles } from '../components/screenStyles';
 import { SkeletonList } from '../components/SkeletonCard';
 import { SortSheet } from '../components/SortSheet';
 import { SwipeableTitleRow } from '../components/SwipeableTitleRow';
+import { TextField } from '../components/TextField';
 import { TitleCard } from '../components/TitleCard';
 import { STATUS_LABELS } from '../anitube/lists';
+import { getLastUpdateCheckAt, getSetting, setSetting } from '../db/settings';
 import {
   countTitlesByFilter,
-  getLastUpdateCheckAt,
-  getSetting,
   healPlaceholderTitles,
   listContinueWatching,
   listTitles,
   markTitleSeen,
-  setSetting,
   setWatchedEpisode,
   type FilterCounts,
-} from '../db/database';
+} from '../db/titles';
 import type { TitleRow } from '../db/types';
 import { useTitleActions } from '../hooks/useTitleActions';
 import { describeSiteError } from '../lib/errorMessage';
@@ -47,12 +46,8 @@ import { DEFAULT_LIST_SORT, parseListSort, type ListSort } from '../lib/listSort
 import { formatCheckedAgo } from '../lib/relativeTime';
 import { openWatch } from '../navigation/watch';
 import { selection, tapLight } from '../services/haptics';
-import {
-  checkAllTitlesForUpdates,
-  subscribeUpdateProgress,
-  type UpdateProgress,
-  type UpdateResult,
-} from '../services/updater';
+import { subscribeUpdateProgress, type UpdateProgress } from '../services/updateProgress';
+import { checkAllTitlesForUpdates, type UpdateResult } from '../services/updater';
 import { colors, spacing } from '../theme';
 
 /** Everything the screen reads from the database, fetched together. */
@@ -385,16 +380,13 @@ export function OngoingScreen() {
     ) : undefined;
 
   return (
-    <View style={styles.container}>
+    <View style={screenStyles.container}>
       <FilterBar value={filter} counts={counts} onSelect={selectFilter} />
 
-      <TextInput
+      <TextField
         value={query}
         onChangeText={setQuery}
         placeholder="Пошук у списку"
-        placeholderTextColor={colors.textMuted}
-        autoCapitalize="none"
-        autoCorrect={false}
         clearButtonMode="while-editing"
         style={styles.search}
       />
@@ -411,7 +403,7 @@ export function OngoingScreen() {
         <FlatList
           data={visible}
           keyExtractor={(item) => String(item.id)}
-          contentContainerStyle={visible.length ? styles.list : styles.emptyContainer}
+          contentContainerStyle={listContent(visible)}
           ListHeaderComponent={listHeader}
           refreshControl={
             <RefreshControl
@@ -425,7 +417,7 @@ export function OngoingScreen() {
           }
           ListEmptyComponent={
             query.trim() ? (
-              <Text style={styles.empty}>Нічого не знайдено в цьому списку.</Text>
+              <Text style={screenStyles.emptyText}>Нічого не знайдено в цьому списку.</Text>
             ) : (counts?.all ?? 0) <= removedIds.size ? (
               <EmptyState
                 icon="albums-outline"
@@ -466,21 +458,8 @@ export function OngoingScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
-  },
   search: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    color: colors.text,
-    paddingHorizontal: spacing.md,
     paddingVertical: 10,
-    marginBottom: spacing.sm,
     fontSize: 15,
     flexShrink: 0,
   },
@@ -508,18 +487,6 @@ const styles = StyleSheet.create({
     color: colors.danger,
     fontSize: 12,
     lineHeight: 16,
-  },
-  list: {
-    paddingBottom: spacing.xl,
-  },
-  emptyContainer: {
-    flexGrow: 1,
-    justifyContent: 'center',
-  },
-  empty: {
-    color: colors.textMuted,
-    textAlign: 'center',
-    lineHeight: 22,
   },
   status: {
     color: colors.accent,

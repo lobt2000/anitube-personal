@@ -10,8 +10,10 @@ import {
 } from 'react-native';
 import { groupCalendar, type CalendarItem } from '../anihub/calendar';
 import { loadAiringCalendar } from '../anihub/schedule';
+import { DayHeader } from '../components/DayHeader';
+import { listContent, screenStyles } from '../components/screenStyles';
 import { SkeletonList } from '../components/SkeletonCard';
-import { listTitles } from '../db/database';
+import { listTitles } from '../db/titles';
 import { openWatch } from '../navigation/watch';
 import { colors, spacing } from '../theme';
 
@@ -66,14 +68,14 @@ export function CalendarScreen() {
 
   if (loading) {
     return (
-      <View style={styles.container}>
+      <View style={screenStyles.container}>
         <SkeletonList />
       </View>
     );
   }
 
   return (
-    <View style={styles.container}>
+    <View style={screenStyles.container}>
       <View style={styles.toolbar}>
         <Pressable
           style={[styles.chip, onlyTracked && styles.chipActive]}
@@ -101,17 +103,15 @@ export function CalendarScreen() {
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />
         }
-        contentContainerStyle={sections.length ? styles.list : styles.emptyContainer}
+        contentContainerStyle={listContent(sections)}
         ListEmptyComponent={
-          <Text style={styles.empty}>
+          <Text style={screenStyles.emptyText}>
             {onlyTracked
               ? 'Немає ваших тайтлів у розкладі на найближчі два тижні. Розклад працює для тайтлів, зіставлених з AniHub (відбувається поступово у фоні).'
               : 'Розклад порожній або недоступний.'}
           </Text>
         }
-        renderSectionHeader={({ section }) => (
-          <Text style={styles.dayHeader}>{section.title}</Text>
-        )}
+        renderSectionHeader={({ section }) => <DayHeader title={section.title} />}
         renderItem={({ item }) => {
           const aired = item.slot.airingAtMs <= now;
           const url = item.anitubeUrl;
@@ -141,12 +141,6 @@ export function CalendarScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
-  },
   toolbar: {
     flexDirection: 'row',
     gap: spacing.sm,
@@ -175,16 +169,6 @@ const styles = StyleSheet.create({
   error: {
     color: colors.danger,
     marginBottom: spacing.sm,
-  },
-  list: {
-    paddingBottom: spacing.xl,
-  },
-  dayHeader: {
-    color: colors.accent,
-    fontWeight: '700',
-    fontSize: 14,
-    paddingVertical: spacing.sm,
-    backgroundColor: colors.bg,
   },
   row: {
     flexDirection: 'row',
@@ -231,14 +215,5 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     overflow: 'hidden',
-  },
-  emptyContainer: {
-    flexGrow: 1,
-    justifyContent: 'center',
-  },
-  empty: {
-    color: colors.textMuted,
-    textAlign: 'center',
-    lineHeight: 22,
   },
 });

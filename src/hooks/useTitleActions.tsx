@@ -4,14 +4,8 @@ import { AppState } from 'react-native';
 import { STATUS_LABELS } from '../anitube/lists';
 import { ActionToast } from '../components/ActionToast';
 import { TitleActionsSheet } from '../components/TitleActionsSheet';
-import {
-  deleteTitle,
-  removeFromHistory,
-  restoreHistory,
-  setFavorite,
-  setNotifyMuted,
-  setWatchedEpisode,
-} from '../db/database';
+import { removeFromHistory, restoreHistory } from '../db/history';
+import { deleteTitle, setFavorite, setNotifyMuted, setWatchedEpisode } from '../db/titles';
 import type { TitleRow } from '../db/types';
 import { createPendingDeletes } from '../lib/pendingDeletes';
 import { canFinish } from '../lib/progress';

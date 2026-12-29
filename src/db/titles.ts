@@ -1,206 +1,10 @@
-import * as SQLite from 'expo-sqlite';
 import { isPlaceholderTitle } from '../anitube/parser';
 import { parseJsonArray } from '../lib/json';
-import { orderByFor, sortByName, type ListSort } from '../lib/listSort';
 import type { ListFilter } from '../lib/listFilter';
-import {
-  CONTINUE_WHERE,
-  FILTER_COUNTS_SQL,
-  HISTORY_SQL,
-  RESTORE_HISTORY_SQL,
-} from './queries';
-import { SITE_SYNC_DDL } from './siteSyncQueue';
-import type {
-  HistoryEvent,
-  HistoryRow,
-  ParsedAnime,
-  SimilarRow,
-  TitleRow,
-  TitleStatus,
-} from './types';
-
-let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
-
-/** Columns added after the first release, applied in order on open. */
-const TITLE_MIGRATIONS: [string, string][] = [
-  ['is_favorite', 'INTEGER NOT NULL DEFAULT 0'],
-  // Last episode the user marked as watched (0 = none). Drives "continue watching".
-  ['watched_episode', 'INTEGER NOT NULL DEFAULT 0'],
-  // 1 = no new-episode / airing notifications for this title.
-  ['notify_muted', 'INTEGER NOT NULL DEFAULT 0'],
-  ['last_opened_at', 'TEXT'],
-  // When the released episode count last grew (drives the "recently updated" sort).
-  ['last_episode_at', 'TEXT'],
-  // Last full page read by the update scan; list pages cover the rest (see listCheck).
-  ['last_full_check_at', 'TEXT'],
-  // Dub and player last watched (tab labels) and how many episodes that dub has.
-  ['track_json', 'TEXT'],
-  ['dub_episodes', 'INTEGER NOT NULL DEFAULT 0'],
-  // Where the video was left.
-  ['play_episode', 'INTEGER NOT NULL DEFAULT 0'],
-  ['play_time', 'INTEGER NOT NULL DEFAULT 0'],
-];
-
-/** Anything that can run queries: the main connection or a transaction. */
-export type DbExecutor = SQLite.SQLiteDatabase;
-
-export async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  if (!dbPromise) {
-    dbPromise = (async () => {
-      const db = await SQLite.openDatabaseAsync('anitube_personal.db');
-      // busy_timeout: wait (instead of failing with "database is locked")
-      // while a bulk exclusive transaction holds the write lock.
-      await db.execAsync(`
-        PRAGMA journal_mode = WAL;
-        PRAGMA busy_timeout = 5000;
-        CREATE TABLE IF NOT EXISTS titles (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          anitube_url TEXT NOT NULL UNIQUE,
-          news_id TEXT,
-          name TEXT NOT NULL,
-          poster_url TEXT,
-          genres_json TEXT NOT NULL DEFAULT '[]',
-          episodes_current INTEGER NOT NULL DEFAULT 0,
-          episodes_total INTEGER,
-          last_checked_at TEXT,
-          last_notified_episodes INTEGER NOT NULL DEFAULT 0,
-          last_seen_episodes INTEGER NOT NULL DEFAULT 0,
-          status TEXT NOT NULL DEFAULT 'watching',
-          is_favorite INTEGER NOT NULL DEFAULT 0,
-          has_unread INTEGER NOT NULL DEFAULT 0,
-          created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS history (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          title_id INTEGER NOT NULL,
-          event TEXT NOT NULL,
-          at TEXT NOT NULL,
-          note TEXT,
-          FOREIGN KEY(title_id) REFERENCES titles(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS similar_cache (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          from_title_id INTEGER NOT NULL,
-          related_url TEXT NOT NULL,
-          related_name TEXT NOT NULL,
-          related_poster TEXT,
-          UNIQUE(from_title_id, related_url),
-          FOREIGN KEY(from_title_id) REFERENCES titles(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS settings (
-          key TEXT PRIMARY KEY NOT NULL,
-          value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS catalog (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          news_id TEXT,
-          anitube_url TEXT NOT NULL UNIQUE,
-          name TEXT NOT NULL,
-          poster_url TEXT,
-          year INTEGER,
-          episodes_current INTEGER NOT NULL DEFAULT 0,
-          episodes_total INTEGER,
-          completion TEXT NOT NULL DEFAULT 'unknown',
-          categories_json TEXT NOT NULL DEFAULT '[]',
-          translations_json TEXT NOT NULL DEFAULT '[]',
-          voice_actors_json TEXT NOT NULL DEFAULT '[]',
-          rating REAL,
-          rating_count INTEGER,
-          description TEXT,
-          age_rating TEXT,
-          anime_type TEXT,
-          dub_sub_label TEXT,
-          last_list_note TEXT,
-          scraped_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_catalog_news_id ON catalog(news_id);
-        CREATE INDEX IF NOT EXISTS idx_catalog_completion ON catalog(completion);
-        CREATE TABLE IF NOT EXISTS catalog_meta (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          max_page INTEGER NOT NULL DEFAULT 1,
-          last_incremental_at TEXT,
-          last_full_import_at TEXT,
-          entry_count INTEGER NOT NULL DEFAULT 0,
-          catalog_version TEXT
-        );
-        INSERT OR IGNORE INTO catalog_meta (id, max_page, entry_count) VALUES (1, 1, 0);
-        CREATE TABLE IF NOT EXISTS recommendation_hidden (
-          anitube_url TEXT PRIMARY KEY NOT NULL,
-          name TEXT,
-          hidden_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_history_title_at ON history(title_id, at);
-        CREATE INDEX IF NOT EXISTS idx_titles_status ON titles(status);
-        -- Explicit feedback on recommendations (added / hidden), used to tune weights.
-        CREATE TABLE IF NOT EXISTS rec_feedback (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          anitube_url TEXT NOT NULL,
-          label INTEGER NOT NULL,
-          parts_json TEXT NOT NULL,
-          at TEXT NOT NULL
-        );
-        -- Cached MyAnimeList (Jikan) recommendations per MAL id.
-        CREATE TABLE IF NOT EXISTS jikan_recs_cache (
-          mal_id INTEGER PRIMARY KEY NOT NULL,
-          recs_json TEXT NOT NULL,
-          fetched_at TEXT NOT NULL
-        );
-      `);
-      await db.execAsync(SITE_SYNC_DDL);
-      // migrate older installs: add any missing titles columns
-      const cols = new Set(
-        (await db.getAllAsync<{ name: string }>('PRAGMA table_info(titles)')).map((c) => c.name),
-      );
-      for (const [col, ddl] of TITLE_MIGRATIONS) {
-        if (!cols.has(col)) await db.execAsync(`ALTER TABLE titles ADD COLUMN ${col} ${ddl}`);
-      }
-      await db.runAsync(`UPDATE titles SET status = 'watching' WHERE status = 'ongoing'`);
-      await db.runAsync(`UPDATE titles SET status = 'completed' WHERE status = 'finished'`);
-      return db;
-    })();
-    // Let a failed open be retried instead of caching the rejection forever.
-    dbPromise.catch(() => {
-      dbPromise = null;
-    });
-  }
-  return dbPromise;
-}
-
-/**
- * Run `task` in one exclusive transaction on a dedicated connection.
- * Keep tasks short: other writers wait (busy_timeout) until it commits.
- */
-export async function withTransaction(task: (tx: DbExecutor) => Promise<void>): Promise<void> {
-  const db = await getDb();
-  await db.withExclusiveTransactionAsync(async (tx) => {
-    // The transaction runs on a fresh connection that doesn't inherit our
-    // PRAGMAs; BEGIN is deferred, so this applies before the first write lock.
-    await tx.execAsync('PRAGMA busy_timeout = 5000');
-    await task(tx);
-  });
-}
-
-/** SQLite's default max host parameters is 999; stay well below it. */
-const IN_CHUNK = 500;
-
-/**
- * Rows matching any of `values` (deduped), queried in chunks under SQLite's
- * parameter limit. `sql` gets the "?,?,…" list for its IN (…).
- */
-export async function selectIn<T>(
-  values: readonly (string | number)[],
-  sql: (placeholders: string) => string,
-): Promise<T[]> {
-  const unique = [...new Set(values)];
-  if (!unique.length) return [];
-  const db = await getDb();
-  const rows: T[] = [];
-  for (let i = 0; i < unique.length; i += IN_CHUNK) {
-    const part = unique.slice(i, i + IN_CHUNK);
-    rows.push(...(await db.getAllAsync<T>(sql(part.map(() => '?').join(',')), part)));
-  }
-  return rows;
-}
+import { orderByFor, sortByName, type ListSort } from '../lib/listSort';
+import { getDb, withTransaction, type DbExecutor } from './connection';
+import { CONTINUE_WHERE, FILTER_COUNTS_SQL } from './queries';
+import type { ParsedAnime, SearchResult, SimilarRow, TitleRow, TitleStatus } from './types';
 
 /**
  * The list a title added without a pick starts in: a series with every episode out
@@ -380,14 +184,7 @@ export async function healPlaceholderTitles(): Promise<number> {
 }
 
 export async function upsertFromListItem(
-  item: {
-    url: string;
-    name: string;
-    posterUrl: string | null;
-    episodesCurrent: number | null;
-    episodesTotal: number | null;
-    genres: string[];
-  },
+  item: SearchResult,
   status: TitleStatus,
   favorite = false,
 ): Promise<TitleRow> {
@@ -451,40 +248,6 @@ export async function upsertFromListItem(
     status,
     favorite,
   });
-}
-
-export async function setSetting(key: string, value: string): Promise<void> {
-  const db = await getDb();
-  await db.runAsync(
-    `INSERT INTO settings (key, value) VALUES (?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-    [key, value],
-  );
-}
-
-export async function getSetting(key: string): Promise<string | null> {
-  const db = await getDb();
-  const row = await db.getFirstAsync<{ value: string }>(
-    'SELECT value FROM settings WHERE key = ?',
-    [key],
-  );
-  return row?.value ?? null;
-}
-
-const USERNAME_SETTING = 'anitube_username';
-
-/** The AniTube nick saved in Акаунт, as typed (null before the first save). */
-export function getUsername(): Promise<string | null> {
-  return getSetting(USERNAME_SETTING);
-}
-
-export function saveUsername(nick: string): Promise<void> {
-  return setSetting(USERNAME_SETTING, nick);
-}
-
-/** ISO time of the last scan that checked at least one title (null before the first). */
-export async function getLastUpdateCheckAt(): Promise<string | null> {
-  return getSetting('last_update_check_at');
 }
 
 export async function markFullCheck(id: number): Promise<void> {
@@ -587,46 +350,6 @@ export async function applyEpisodeUpdate(
   return { increased, title };
 }
 
-export async function addHistory(
-  titleId: number,
-  event: HistoryEvent,
-  note?: string,
-): Promise<void> {
-  const db = await getDb();
-  const at = new Date().toISOString();
-  await db.runAsync(
-    `INSERT INTO history (title_id, event, at, note) VALUES (?, ?, ?, ?)`,
-    [titleId, event, at, note ?? null],
-  );
-  if (event === 'opened') {
-    await db.runAsync('UPDATE titles SET last_opened_at = ? WHERE id = ?', [at, titleId]);
-  }
-}
-
-/** A title with the time it was last opened. */
-export type HistoryListItem = TitleRow & { opened_at: string };
-
-export async function listHistory(limit = 100): Promise<HistoryListItem[]> {
-  const db = await getDb();
-  return db.getAllAsync<HistoryListItem>(HISTORY_SQL, [limit]);
-}
-
-/** Take a title out of the history. Returns the removed rows, for restoreHistory. */
-export async function removeFromHistory(titleId: number): Promise<HistoryRow[]> {
-  const db = await getDb();
-  const rows = await db.getAllAsync<HistoryRow>('SELECT * FROM history WHERE title_id = ?', [
-    titleId,
-  ]);
-  await db.runAsync('DELETE FROM history WHERE title_id = ?', [titleId]);
-  return rows;
-}
-
-/** Undo removeFromHistory (one statement, so all the rows come back or none). */
-export async function restoreHistory(rows: HistoryRow[]): Promise<void> {
-  const db = await getDb();
-  await db.runAsync(RESTORE_HISTORY_SQL, [JSON.stringify(rows)]);
-}
-
 export async function listSimilarCached(): Promise<SimilarRow[]> {
   const db = await getDb();
   return db.getAllAsync<SimilarRow>('SELECT * FROM similar_cache');
@@ -679,67 +402,9 @@ export async function countTitlesByStatus(): Promise<TitleStatusCounts> {
   };
 }
 
-export async function hideRecommendation(
-  url: string,
-  name?: string | null,
-): Promise<void> {
-  const db = await getDb();
-  await db.runAsync(
-    `INSERT INTO recommendation_hidden (anitube_url, name, hidden_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(anitube_url) DO UPDATE SET
-       name = COALESCE(excluded.name, recommendation_hidden.name),
-       hidden_at = excluded.hidden_at`,
-    [url, name ?? null, new Date().toISOString()],
-  );
-}
-
-/** Undo hideRecommendation, including the «not interested» signal it left for the scoring. */
-export async function unhideRecommendation(url: string): Promise<void> {
-  const db = await getDb();
-  await db.runAsync('DELETE FROM recommendation_hidden WHERE anitube_url = ?', [url]);
-  await db.runAsync('DELETE FROM rec_feedback WHERE anitube_url = ? AND label = 0', [url]);
-}
-
-export async function countHiddenRecommendations(): Promise<number> {
-  const db = await getDb();
-  const row = await db.getFirstAsync<{ count: number }>(
-    'SELECT COUNT(*) AS count FROM recommendation_hidden',
-  );
-  return row?.count ?? 0;
-}
-
-export type HiddenRecommendation = {
-  url: string;
-  name: string;
-  poster_url: string | null;
-  hidden_at: string;
-};
-
-export async function listHiddenRecommendations(): Promise<HiddenRecommendation[]> {
-  const db = await getDb();
-  return db.getAllAsync<HiddenRecommendation>(
-    `SELECT h.anitube_url AS url, COALESCE(h.name, c.name, h.anitube_url) AS name,
-            c.poster_url, h.hidden_at
-     FROM recommendation_hidden h LEFT JOIN catalog c ON c.anitube_url = h.anitube_url
-     ORDER BY h.hidden_at DESC`,
-  );
-}
-
-export async function listHiddenRecommendationUrls(): Promise<Set<string>> {
-  const db = await getDb();
-  const rows = await db.getAllAsync<{ anitube_url: string }>(
-    'SELECT anitube_url FROM recommendation_hidden',
-  );
-  return new Set(rows.map((r) => r.anitube_url));
-}
-
 export function parseGenres(row: Pick<TitleRow, 'genres_json'>): string[] {
   return parseJsonArray(row.genres_json);
 }
-
-// ---------------------------------------------------------------------------
-// Episode progress, per-title mute
 
 /**
  * Clamp to [0, episodes_current] so progress never runs ahead of what's out

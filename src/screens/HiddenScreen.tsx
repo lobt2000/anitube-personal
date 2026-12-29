@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, View } from 'react-native';
+import { CARD_TEXT_INSET, CardButton } from '../components/CardButton';
 import { EmptyState } from '../components/EmptyState';
 import { ListSeparator } from '../components/ListSeparator';
+import { listContent, screenStyles } from '../components/screenStyles';
 import { SkeletonList } from '../components/SkeletonCard';
 import { TitleCard } from '../components/TitleCard';
 import {
   listHiddenRecommendations,
   unhideRecommendation,
   type HiddenRecommendation,
-} from '../db/database';
+} from '../db/hiddenRecommendations';
 import { openWatch } from '../navigation/watch';
-import { colors, spacing } from '../theme';
+import { spacing } from '../theme';
 
 /** Titles hidden from «Для вас», with a way back. «Для вас» rebuilds when it regains focus. */
 export function HiddenScreen() {
@@ -30,12 +32,12 @@ export function HiddenScreen() {
   };
 
   return (
-    <View style={styles.container}>
+    <View style={screenStyles.container}>
       {items ? (
         <FlatList
           data={items}
           keyExtractor={(item) => item.url}
-          contentContainerStyle={items.length ? styles.list : styles.emptyContainer}
+          contentContainerStyle={listContent(items)}
           ItemSeparatorComponent={ListSeparator}
           ListEmptyComponent={
             <EmptyState icon="eye-outline" title="Ви нічого не приховали з «Для вас»." />
@@ -48,14 +50,12 @@ export function HiddenScreen() {
                 subtitle={`Приховано ${new Date(item.hidden_at).toLocaleDateString('uk-UA')}`}
                 onPress={() => openWatch({ titleId: null, url: item.url, name: item.name })}
               />
-              <Pressable
-                style={styles.restore}
-                onPress={() => void restore(item.url).catch(() => undefined)}
-                accessibilityRole="button"
+              <CardButton
+                label="Повернути"
                 accessibilityLabel={`Повернути «${item.name}» у рекомендації`}
-              >
-                <Text style={styles.restoreText}>Повернути</Text>
-              </Pressable>
+                onPress={() => void restore(item.url).catch(() => undefined)}
+                style={styles.restore}
+              />
             </View>
           )}
         />
@@ -67,35 +67,11 @@ export function HiddenScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
-  },
-  list: {
-    paddingBottom: spacing.xl,
-  },
-  emptyContainer: {
-    flexGrow: 1,
-    justifyContent: 'center',
-  },
   cardBlock: {
     gap: spacing.xs,
   },
   restore: {
     alignSelf: 'flex-start',
-    marginLeft: 64 + spacing.md,
-    backgroundColor: colors.surface,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-  },
-  restoreText: {
-    color: colors.text,
-    fontSize: 13,
-    fontWeight: '600',
+    marginLeft: CARD_TEXT_INSET,
   },
 });

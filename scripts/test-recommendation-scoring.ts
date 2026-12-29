@@ -6,6 +6,7 @@ import {
   addSimilarBoost,
   buildGenreWeights,
   buildTokenWeights,
+  createScoringContext,
   emptyParts,
   learnMultipliers,
   meanWeight,
@@ -14,18 +15,20 @@ import {
   recencyMultiplier,
   relativeTokenWeight,
   scoreCandidate,
+  sharedWithLists,
   stubEntry,
+  tokenSet,
   totalScore,
   weightedJaccard,
   type Anchor,
   type FeedbackSample,
   type Scored,
-  type ScoringContext,
+  type ScoringInput,
 } from '../src/services/recommendationScoring';
 import { parseJikanRecommendations } from '../src/mal/jikanParse';
-import type { CatalogEntry } from '../src/db/types';
+import type { CatalogSummary } from '../src/db/types';
 
-function entry(url: string, partial: Partial<CatalogEntry> = {}): CatalogEntry {
+function entry(url: string, partial: Partial<CatalogSummary> = {}): CatalogSummary {
   return stubEntry({ url, name: url, ...partial });
 }
 
@@ -48,17 +51,20 @@ function scored(url: string, score: number, categories: string[], animeType = '�
     score,
     parts: emptyParts(),
     sources: [],
-    sharedGenres: [],
-    sharedTranslations: [],
+    fromLists: true,
   };
 }
 
 // --- weightedJaccard equals plain Jaccard with unit weights
 {
   const unit = new Map<string, number>();
-  assert.equal(weightedJaccard(new Set(['a', 'b']), new Set(['b', 'c']), unit), 1 / 3);
-  assert.equal(weightedJaccard(new Set(), new Set(['a']), unit), 0);
-  assert.equal(weightedJaccard(new Set(['a']), new Set(['b']), unit), 0);
+  const similarity = (a: string[], b: string[]) =>
+    weightedJaccard(tokenSet(a, unit), tokenSet(b, unit));
+  assert.equal(similarity(['a', 'b'], ['b', 'c']), 1 / 3);
+  assert.equal(similarity([], ['a']), 0);
+  assert.equal(similarity([], []), 0);
+  assert.equal(similarity(['a'], ['b']), 0);
+  assert.equal(similarity(['a', 'b', 'c'], ['b']), similarity(['b'], ['a', 'b', 'c']));
 }
 
 // --- IDF: rare genre outweighs common genre
@@ -70,10 +76,10 @@ function scored(url: string, score: number, categories: string[], animeType = '�
   const w = buildGenreWeights(catalog);
   assert.ok(w.get('Махо-сьодзьо')! > w.get('Комедія')!, 'rare genre weighs more');
   assert.ok(w.get('Комедія')! >= 1, 'weights never drop below 1');
-  const taste = new Set(['Махо-сьодзьо', 'Комедія']);
+  const taste = tokenSet(['Махо-сьодзьо', 'Комедія'], w);
   assert.ok(
-    weightedJaccard(new Set(['Махо-сьодзьо', 'Драма']), taste, w) >
-      weightedJaccard(new Set(['Комедія', 'Драма']), taste, w),
+    weightedJaccard(tokenSet(['Махо-сьодзьо', 'Драма'], w), taste) >
+      weightedJaccard(tokenSet(['Комедія', 'Драма'], w), taste),
   );
 }
 
@@ -89,14 +95,13 @@ function scored(url: string, score: number, categories: string[], animeType = '�
   assert.ok(relativeTokenWeight(tw, mean, 'BigTeam') >= 0.25, 'clamped low');
   assert.ok(relativeTokenWeight(tw, mean, 'Niche') <= 2, 'clamped high');
 
-  const base: ScoringContext = {
+  const base = createScoringContext({
     anchors: [anchor({ categories: ['A'], translations: new Set(['BigTeam', 'Niche']) })],
-    anchorYears: [],
     dropped: [],
     hidden: [],
     weights: new Map(),
     translationWeights: tw,
-  };
+  });
   const viaBig = scoreCandidate(entry('big', { categories: ['A'], translations: ['BigTeam'] }), base)!;
   const viaNiche = scoreCandidate(entry('niche', { categories: ['A'], translations: ['Niche'] }), base)!;
   assert.ok(viaNiche.parts.translation > viaBig.parts.translation, 'niche team boosts more');
@@ -114,7 +119,7 @@ function scored(url: string, score: number, categories: string[], animeType = '�
 // --- scoreCandidate: relevant beats irrelevant; dropped + hidden penalize; parts add up
 {
   const weights = buildGenreWeights([{ categories: ['Ісекай', 'Фентезі'] }, { categories: ['Спорт'] }]);
-  const base: ScoringContext = {
+  const base: ScoringInput = {
     anchors: [
       anchor({
         name: 'Taste',
@@ -123,7 +128,6 @@ function scored(url: string, score: number, categories: string[], animeType = '�
         animeType: 'ТБ',
       }),
     ],
-    anchorYears: [],
     dropped: [],
     hidden: [],
     weights,
@@ -135,23 +139,35 @@ function scored(url: string, score: number, categories: string[], animeType = '�
   });
   const bad = entry('bad', { categories: ['Спорт'], translations: ['Other'], animeType: 'OVA' });
 
-  const g = scoreCandidate(good, base)!;
+  const score = (candidate: CatalogSummary, change: Partial<ScoringInput> = {}) =>
+    scoreCandidate(candidate, createScoringContext({ ...base, ...change }));
+  const g = score(good)!;
   assert.ok(g, 'relevant candidate scores');
-  assert.equal(scoreCandidate(bad, base), null, 'unrelated candidate is dropped');
+  assert.equal(score(bad), null, 'unrelated candidate is dropped');
   assert.deepEqual(g.sources.map((s) => s.name), ['Taste']);
-  assert.ok(g.sharedGenres.includes('Ісекай'));
-  assert.deepEqual(g.sharedTranslations, ['Рідний Голос']);
+  const shared = sharedWithLists(g, createScoringContext(base));
+  assert.deepEqual(shared, { genres: ['Ісекай', 'Фентезі'], translations: ['Рідний Голос'] });
   assert.ok(Math.abs(totalScore(g.parts, neutralMultipliers()) - g.score) < 1e-9, 'parts sum to score');
 
-  const withDropped = scoreCandidate(good, { ...base, dropped: [new Set(['Ісекай', 'Фентезі'])] });
-  const withHidden = scoreCandidate(good, { ...base, hidden: [new Set(['Ісекай', 'Фентезі'])] })!;
+  const withDropped = score(good, { dropped: [new Set(['Ісекай', 'Фентезі'])] });
+  const withHidden = score(good, { hidden: [new Set(['Ісекай', 'Фентезі'])] })!;
   assert.ok(!withDropped || withDropped.score < g.score, 'dropped genres penalize');
   assert.ok(withHidden.score < g.score, 'hidden genres penalize');
   assert.ok(!withDropped || withDropped.score < withHidden.score, 'dropping is the stronger signal');
 
   // Multipliers re-weight parts
   const noGenre = { ...neutralMultipliers(), genre: 0.5 };
-  assert.ok(scoreCandidate(good, { ...base, multipliers: noGenre })!.score < g.score);
+  assert.ok(score(good, { multipliers: noGenre })!.score < g.score);
+}
+
+// --- The three strongest sources, best first; of equals the earlier one
+{
+  const titles = [1, 3, 2, 3, 5].map((weight, i) =>
+    anchor({ name: `t${i}`, categories: ['A'], weight }),
+  );
+  const ctx = createScoringContext({ anchors: titles, dropped: [], hidden: [], weights: new Map() });
+  const s = scoreCandidate(entry('e', { categories: ['A'] }), ctx)!;
+  assert.deepEqual(s.sources.map((x) => x.name), ['t4', 't1', 't3']);
 }
 
 // --- addSimilarBoost merges into existing or creates a stub; tracks its part
@@ -165,6 +181,9 @@ function scored(url: string, score: number, categories: string[], animeType = '�
   assert.equal(map.get('x')!.parts.mal, 4);
   assert.equal(map.get('x')!.sources[0].name, 'Other', 'sources sorted by contribution');
   assert.equal(map.get('x')!.entry.url, 'x', 'existing entry kept');
+  // Known only from «similar» lists: nothing to say about shared genres.
+  const none = createScoringContext({ anchors: [], dropped: [], hidden: [], weights: new Map() });
+  assert.deepEqual(sharedWithLists(map.get('x')!, none), { genres: [], translations: [] });
 }
 
 // --- MMR: interleaves genres instead of returning a block of near-duplicates

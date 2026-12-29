@@ -7,20 +7,18 @@ import {
   reminderCandidates,
   type TrackedAiring,
 } from '../anihub/schedule';
+import { getSetting, getUsername, setSetting } from '../db/settings';
 import {
   applyDubEpisodes,
   applyEpisodeUpdate,
   forgetDubEpisodes,
-  getSetting,
-  getUsername,
   healPlaceholderTitles,
   listTitles,
   markFullCheck,
   replaceSimilar,
-  setSetting,
   setTitleStatus,
   upsertTitleFromParsed,
-} from '../db/database';
+} from '../db/titles';
 import type { ParsedAnime, TitleRow, TitleStatus } from '../db/types';
 import { errorMessage } from '../lib/errorMessage';
 import { dubEpisodes, parseLabels, teamOf } from '../lib/tracks';
@@ -28,6 +26,7 @@ import { collectListCards, planUpdateChecks, wronglyCompleted, type ListCard } f
 import { mergeNotices } from './notificationContent';
 import { notifyUpdates, scheduleAiringReminders } from './notifications';
 import { getSiteSyncState, queueTitleForSite, syncToSite } from './siteSync';
+import { emitUpdateProgress } from './updateProgress';
 
 /** Lists whose titles we poll for new episodes. */
 const ACTIVE_STATUSES = new Set<TitleStatus>(['watching', 'planned', 'on_hold']);
@@ -126,198 +125,158 @@ export async function addParsedTitle(
   return title;
 }
 
-let inFlight: Promise<UpdateResult> | null = null;
-let wantNotify = false;
-
-/** Titles checked so far in the running scan. */
-export type UpdateProgress = { done: number; total: number };
-
-let progress: UpdateProgress | null = null;
-const progressListeners = new Set<(progress: UpdateProgress | null) => void>();
-
-function emitProgress(next: UpdateProgress | null): void {
-  progress = next;
-  for (const listener of progressListeners) {
-    try {
-      listener(next);
-    } catch {
-      // A screen's listener must not break the scan.
-    }
+/** Run an optional step: when it fails, the scan goes on without it. */
+async function optional(step: () => Promise<unknown>): Promise<void> {
+  try {
+    await step();
+  } catch {
+    // Tried again on the next scan.
   }
 }
 
-/**
- * Follow the scan, whoever started it (app launch, pull-to-refresh, background).
- * The listener gets the current state right away, then null when the scan ends.
- */
-export function subscribeUpdateProgress(
-  listener: (progress: UpdateProgress | null) => void,
-): () => void {
-  progressListeners.add(listener);
-  listener(progress);
-  return () => {
-    progressListeners.delete(listener);
-  };
+/** What to check: the active titles, plus those the one-time repair just moved back. */
+async function collectTitles(): Promise<{ titles: TitleRow[]; cards: Map<string, ListCard> }> {
+  const all = await listTitles('all');
+  let titles = all.filter((t) => ACTIVE_STATUSES.has(t.status));
+  const restorePending = !(await getSetting(RESTORE_DONE_KEY));
+  if (!titles.length && !restorePending) return { titles, cards: new Map() };
+
+  // List pages first: a few requests cover a whole list; the rest get their own page.
+  const cards = await collectActiveListCards();
+  if (restorePending) {
+    await optional(async () => {
+      titles = [...titles, ...(await restoreWronglyCompleted(all, cards))];
+    });
+  }
+  return { titles, cards };
 }
 
-export async function checkAllTitlesForUpdates(options?: {
-  notify?: boolean;
-}): Promise<UpdateResult> {
-  wantNotify = wantNotify || (options?.notify ?? false);
-  if (inFlight) return inFlight;
+/** Read the title's own page and store everything it says. */
+async function checkFullPage(row: TitleRow) {
+  const parsed = await fetchAnimeMetadata(row.anitube_url);
+  const outcome = await applyEpisodeUpdate(row.id, {
+    episodesCurrent: parsed.episodesCurrent,
+    episodesTotal: parsed.episodesTotal,
+    newsId: parsed.newsId,
+    name: parsed.name,
+    posterUrl: parsed.posterUrl,
+    genres: parsed.genres,
+  });
+  await replaceSimilar(row.id, parsed.similar);
+  await markFullCheck(row.id);
+  return { ...outcome, dub: await checkDub(row, parsed) };
+}
 
-  inFlight = (async () => {
+type Checked = { increased: boolean; title: TitleRow; dub?: DubUpdate | null };
+
+async function checkTitles(
+  titles: TitleRow[],
+  cards: Map<string, ListCard>,
+): Promise<UpdateResult> {
+  const result: UpdateResult = { checked: 0, updated: [], dubs: [], errors: [] };
+  const report = () =>
+    emitUpdateProgress({ done: result.checked + result.errors.length, total: titles.length });
+  /** Count one title's check; a failure is recorded, not thrown. */
+  const check = async (row: TitleRow, update: () => Promise<Checked>) => {
     try {
-      // Running, count not known yet (list pages and the AniHub schedule come first).
-      emitProgress({ done: 0, total: 0 });
-      // List changes still waiting for AniTube go out alongside the scan.
-      void syncToSite().catch(() => undefined);
-      const all = await listTitles('all');
-      // Notify mainly for active lists (watching / planned / on hold)
-      let titles = all.filter((t) => ACTIVE_STATUSES.has(t.status));
-      const restorePending = !(await getSetting(RESTORE_DONE_KEY));
-
-      // List pages first: a few requests cover a whole list; the rest get their own page.
-      const cards =
-        titles.length || restorePending
-          ? await collectActiveListCards()
-          : new Map<string, ListCard>();
-      if (restorePending) {
-        try {
-          titles = [...titles, ...(await restoreWronglyCompleted(all, cards))];
-        } catch {
-          // Retried on the next scan; must not block the update check.
-        }
+      const { increased, title, dub } = await update();
+      result.checked += 1;
+      if (dub) result.dubs.push(dub);
+      if (increased) {
+        const current = title.episodes_current;
+        result.updated.push({ title, previous: row.episodes_current, current });
       }
-
-      // AniHub airing schedule: check mapped titles that air soon first (optional).
-      let trackedAiring: TrackedAiring[] = [];
-      try {
-        const slots = await getAiringSchedule({ onlyUkrainian: true });
-        trackedAiring = await matchScheduleToTitles(slots, titles);
-        titles = prioritizeTitlesBySchedule(titles, trackedAiring);
-      } catch {
-        // Schema/API issues must not block AniTube list updates.
-      }
-
-      const result: UpdateResult = { checked: 0, updated: [], dubs: [], errors: [] };
-      const report = () =>
-        emitProgress({ done: result.checked + result.errors.length, total: titles.length });
-      /** Count one title's check; a failure is recorded, not thrown. */
-      const check = async (row: TitleRow, update: () => Promise<{ increased: boolean; title: TitleRow }>) => {
-        try {
-          const { increased, title } = await update();
-          result.checked += 1;
-          if (increased) {
-            result.updated.push({ title, previous: row.episodes_current, current: title.episodes_current });
-          }
-        } catch (error) {
-          result.errors.push({ url: row.anitube_url, name: row.name, message: errorMessage(error) });
-        }
-      };
-
-      const plan = planUpdateChecks(titles, cards, FULL_REFRESH_PER_SCAN, DUB_CHECKS_PER_SCAN);
-      report();
-
-      for (const { row, card } of plan.fromList) {
-        // A list card only has counts: name, poster and genres stay as stored.
-        await check(row, () =>
-          applyEpisodeUpdate(row.id, {
-            episodesCurrent: card.episodesCurrent,
-            episodesTotal: card.episodesTotal,
-            newsId: row.news_id ?? card.newsId,
-          }),
-        );
-      }
-      report();
-
-      // One at a time: AniTube rate-limits parallel requests (HTTP 429).
-      for (const row of plan.fullFetch) {
-        await check(row, async () => {
-          const parsed = await fetchAnimeMetadata(row.anitube_url);
-          const outcome = await applyEpisodeUpdate(row.id, {
-            episodesCurrent: parsed.episodesCurrent,
-            episodesTotal: parsed.episodesTotal,
-            newsId: parsed.newsId,
-            name: parsed.name,
-            posterUrl: parsed.posterUrl,
-            genres: parsed.genres,
-          });
-          await replaceSimilar(row.id, parsed.similar);
-          await markFullCheck(row.id);
-          const dub = await checkDub(row, parsed);
-          if (dub) result.dubs.push(dub);
-          return outcome;
-        });
-        report();
-      }
-
-      // An all-failed (e.g. offline) scan must not look like a fresh check.
-      if (result.checked > 0) {
-        try {
-          await setSetting('last_update_check_at', new Date().toISOString());
-        } catch {
-          // Only feeds the "checked ago" label; must not break the scan.
-        }
-      }
-      try {
-        await healPlaceholderTitles();
-      } catch {
-        // Cosmetic name fix-up must not discard the scan results / notifications.
-      }
-      if (result.errors.length) {
-        const fresh = await listTitles('all');
-        const byUrl = new Map(fresh.map((row) => [row.anitube_url, row.name]));
-        for (const err of result.errors) {
-          const healed = byUrl.get(err.url);
-          if (healed) err.name = healed;
-        }
-      }
-
-      // Muted titles are still checked (NEW badge) but never notify.
-      if (wantNotify) {
-        await notifyUpdates(
-          mergeNotices(
-            result.updated
-              .filter((u) => !u.title.notify_muted)
-              .map((u) => ({ id: u.title.id, name: u.title.name, episodesCurrent: u.current })),
-            result.dubs
-              .filter((d) => !d.title.notify_muted)
-              .map((d) => ({
-                id: d.title.id,
-                name: d.title.name,
-                team: d.team,
-                episodes: d.episodes,
-              })),
-          ),
-        );
-      }
-
-      // Background only: schedule soft reminders from AniHub airing (mapped titles).
-      const mutedUrls = new Set(titles.filter((t) => t.notify_muted).map((t) => t.anitube_url));
-      const remindable = trackedAiring.filter((a) => !mutedUrls.has(a.anitubeUrl));
-      if (wantNotify && remindable.length) {
-        try {
-          await scheduleAiringReminders(reminderCandidates(remindable));
-        } catch {
-          // optional — never fail the update scan
-        }
-      }
-
-      // Changes queued during the scan (sync shares the same request queue).
-      try {
-        await syncToSite();
-      } catch {
-        // Retried on the next scan; must not fail the update check.
-      }
-
-      return result;
-    } finally {
-      inFlight = null;
-      wantNotify = false;
-      emitProgress(null);
+    } catch (error) {
+      result.errors.push({ url: row.anitube_url, name: row.name, message: errorMessage(error) });
     }
-  })();
+  };
 
+  const plan = planUpdateChecks(titles, cards, FULL_REFRESH_PER_SCAN, DUB_CHECKS_PER_SCAN);
+  report();
+  for (const { row, card } of plan.fromList) {
+    // A list card only has counts: name, poster and genres stay as stored.
+    await check(row, () =>
+      applyEpisodeUpdate(row.id, {
+        episodesCurrent: card.episodesCurrent,
+        episodesTotal: card.episodesTotal,
+        newsId: row.news_id ?? card.newsId,
+      }),
+    );
+  }
+  report();
+  // One at a time: AniTube rate-limits parallel requests (HTTP 429).
+  for (const row of plan.fullFetch) {
+    await check(row, () => checkFullPage(row));
+    report();
+  }
+  return result;
+}
+
+/** Failed titles by the names they have now: a placeholder may just have been fixed. */
+async function refreshErrorNames(errors: UpdateResult['errors']): Promise<void> {
+  if (!errors.length) return;
+  const names = new Map((await listTitles('all')).map((row) => [row.anitube_url, row.name]));
+  for (const error of errors) error.name = names.get(error.url) ?? error.name;
+}
+
+/** Muted titles are still checked (NEW badge) but never notify. */
+async function notifyAbout(result: UpdateResult): Promise<void> {
+  const episodes = result.updated
+    .filter(({ title }) => !title.notify_muted)
+    .map(({ title, current }) => ({ id: title.id, name: title.name, episodesCurrent: current }));
+  const dubs = result.dubs
+    .filter(({ title }) => !title.notify_muted)
+    .map(({ title, team, episodes }) => ({ id: title.id, name: title.name, team, episodes }));
+  await notifyUpdates(mergeNotices(episodes, dubs));
+}
+
+async function scan(): Promise<UpdateResult> {
+  // Running, count not known yet (list pages and the AniHub schedule come first).
+  emitUpdateProgress({ done: 0, total: 0 });
+  // List changes still waiting for AniTube go out alongside the scan.
+  void syncToSite().catch(() => undefined);
+  const { titles: found, cards } = await collectTitles();
+
+  // AniHub airing schedule: check mapped titles that air soon first.
+  let titles = found;
+  let airing: TrackedAiring[] = [];
+  await optional(async () => {
+    airing = await matchScheduleToTitles(await getAiringSchedule({ onlyUkrainian: true }), found);
+    titles = prioritizeTitlesBySchedule(found, airing);
+  });
+
+  const result = await checkTitles(titles, cards);
+
+  // An all-failed (e.g. offline) scan must not look like a fresh check.
+  if (result.checked > 0) {
+    await optional(() => setSetting('last_update_check_at', new Date().toISOString()));
+  }
+  await optional(healPlaceholderTitles);
+  await refreshErrorNames(result.errors);
+
+  if (wantNotify) await notifyAbout(result);
+  const mutedUrls = new Set(titles.filter((t) => t.notify_muted).map((t) => t.anitube_url));
+  const remindable = airing.filter((a) => !mutedUrls.has(a.anitubeUrl));
+  if (wantNotify && remindable.length) {
+    await optional(() => scheduleAiringReminders(reminderCandidates(remindable)));
+  }
+
+  // Changes queued during the scan (sync shares the same request queue).
+  await optional(syncToSite);
+  return result;
+}
+
+let inFlight: Promise<UpdateResult> | null = null;
+/** Someone who joined the running scan may want notifications: read when it is time for them. */
+let wantNotify = false;
+
+/** One scan at a time: whoever asks while it runs gets the same one. */
+export function checkAllTitlesForUpdates(options?: { notify?: boolean }): Promise<UpdateResult> {
+  wantNotify = wantNotify || (options?.notify ?? false);
+  inFlight ??= scan().finally(() => {
+    inFlight = null;
+    wantNotify = false;
+    emitUpdateProgress(null);
+  });
   return inFlight;
 }

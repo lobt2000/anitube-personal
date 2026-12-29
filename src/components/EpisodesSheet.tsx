@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Track, TrackPosition } from '../anitube/playerControls';
 import { tabRows, tabTarget } from '../lib/tracks';
@@ -18,8 +19,16 @@ type Props = PickerProps & {
   onClose: () => void;
 };
 
-/** The page's dubs, players and episodes, big enough for a finger. */
-export function EpisodePicker({ tracks, active, onSelect, onDone }: PickerProps) {
+/**
+ * The page's dubs, players and episodes, big enough for a finger. Memoized: there can be
+ * hundreds of episodes, and the player reports its time every few seconds.
+ */
+export const EpisodePicker = memo(function EpisodePicker({
+  tracks,
+  active,
+  onSelect,
+  onDone,
+}: PickerProps) {
   const track = tracks.find((t) => t.id === active.id);
   return (
     <>
@@ -76,7 +85,7 @@ export function EpisodePicker({ tracks, active, onSelect, onDone }: PickerProps)
       </View>
     </>
   );
-}
+});
 
 export function EpisodesSheet({ visible, onClose, ...picker }: Props) {
   return (

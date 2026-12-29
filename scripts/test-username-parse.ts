@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import {
-  extractUsernameFromHtml,
   listPageUrl,
   normalizeUsername,
   usernameFromUrl,
@@ -29,12 +28,5 @@ assert.equal(usernameFromUrl('https://anitube.in.ua/123-naruto.html'), null);
 const url = listPageUrl(' @Мій_нік ', 'watch', 2);
 assert.equal(url, 'https://anitube.in.ua/mylists/%D0%9C%D1%96%D0%B9_%D0%BD%D1%96%D0%BA/watch/page/2/');
 assert.equal(usernameFromUrl(url), 'Мій_нік');
-
-// HTML extraction prefers the login block over other /user/ links
-const html = `
-  <a href="/user/1/">x</a>
-  <div class="log_links"><a href="https://anitube.in.ua/user/Real_User/">Профіль</a></div>
-  <a href="/user/Commenter/">c</a>`;
-assert.equal(extractUsernameFromHtml(html), 'Real_User');
 
 console.log('ok: username parsing');

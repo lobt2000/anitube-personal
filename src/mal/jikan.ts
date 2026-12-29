@@ -9,7 +9,7 @@
  * usually network-free; Jikan's public instance is rate limited, so requests
  * are spaced conservatively.
  */
-import { getDb } from '../db/database';
+import { getDb } from '../db/connection';
 import { createThrottledFetcher } from '../net/throttledFetch';
 import { parseJikanRecommendations, type MalRecommendation } from './jikanParse';
 

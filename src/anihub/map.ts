@@ -1,5 +1,5 @@
 import { getCatalogByUrl } from '../db/catalog';
-import { getDb, selectIn } from '../db/database';
+import { getDb, selectIn } from '../db/connection';
 import type {
   AniHubListItem,
   AniHubMapRow,
@@ -28,7 +28,7 @@ async function mapDb() {
   return getDb();
 }
 
-export async function getAniHubMap(anitubeUrl: string): Promise<AniHubMapRow | null> {
+async function getAniHubMap(anitubeUrl: string): Promise<AniHubMapRow | null> {
   const db = await mapDb();
   return db.getFirstAsync<AniHubMapRow>(
     'SELECT * FROM anihub_map WHERE anitube_url = ?',
@@ -104,7 +104,7 @@ async function upsertMap(row: {
 }
 
 /** Fill empty AniTube catalog / title fields from AniHub (never overwrite scrape). */
-export async function applyAniHubEnrichmentToLocal(
+async function applyAniHubEnrichmentToLocal(
   anitubeUrl: string,
   item: AniHubListItem,
 ): Promise<boolean> {
@@ -186,7 +186,7 @@ async function storeMatch(
   await applyAniHubEnrichmentToLocal(anitubeUrl, item);
 }
 
-export async function resolveAniHubId(input: {
+async function resolveAniHubId(input: {
   anitubeUrl: string;
   name: string;
   year?: number | null;
@@ -222,7 +222,7 @@ export async function resolveAniHubId(input: {
 }
 
 /** Refresh description/banner/genres/dub for an already-mapped title. */
-export async function enrichMappedTitle(
+async function enrichMappedTitle(
   anitubeUrl: string,
 ): Promise<boolean> {
   const row = await getAniHubMap(anitubeUrl);

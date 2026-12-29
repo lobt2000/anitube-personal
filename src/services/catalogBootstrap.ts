@@ -5,7 +5,7 @@ import {
   importCatalogEntries,
   listAllCatalogEntries,
 } from '../db/catalog';
-import { getSetting, setSetting } from '../db/database';
+import { getSetting, setSetting } from '../db/settings';
 import { buildWikiFiles, parseCatalogJsonl } from './wikiExport';
 
 const BUNDLED_VERSION_SETTING = 'bundled_catalog_version';
