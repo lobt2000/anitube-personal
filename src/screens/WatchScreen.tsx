@@ -28,6 +28,7 @@ import { STATUS_LABELS } from '../anitube/lists';
 import { EpisodePicker, EpisodesSheet } from '../components/EpisodesSheet';
 import { EpisodeStepper } from '../components/EpisodeStepper';
 import { FullscreenControls } from '../components/FullscreenControls';
+import { NextEpisodeButton } from '../components/NextEpisodeButton';
 import { OptionSheet } from '../components/OptionSheet';
 import { PlayerBar } from '../components/PlayerBar';
 import { addHistory, getTitleById, markTitleSeen, setWatchedEpisode } from '../db/database';
@@ -330,6 +331,7 @@ function Player({
     return () => sub.remove();
   }, [onBack, expanded, expand]);
 
+  const { next } = player;
   const bar = player.tracks ? (
     <PlayerBar
       canSeek={player.canSeek}
@@ -502,6 +504,9 @@ function Player({
           </View>
         ) : null}
         {expanded && bar ? <FullscreenControls>{bar}</FullscreenControls> : null}
+        {expanded && next ? (
+          <NextEpisodeButton label={next.label} onPress={() => player.select(next.position)} />
+        ) : null}
       </View>
       {!expanded && bar ? (
         <View style={[styles.playerBar, { paddingBottom: onApp ? 0 : insets.bottom }]}>{bar}</View>

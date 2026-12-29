@@ -9,8 +9,8 @@ import {
 import { newsIdFromUrl, titleNewsId } from '../anitube/parser';
 import { getSetting, savePlayPosition, saveTrack, setSetting } from '../db/database';
 import type { TitleRow } from '../db/types';
-import { parseSpeed, type SleepOption } from '../lib/playerOptions';
-import { latestEpisode, parseLabels, startPosition } from '../lib/tracks';
+import { isNearEnd, parseSpeed, type SleepOption } from '../lib/playerOptions';
+import { latestEpisode, nextEpisode, parseLabels, startPosition } from '../lib/tracks';
 
 const SPEED_KEY = 'player_speed';
 /** The dub last watched in any title, for titles opened for the first time. */
@@ -170,6 +170,10 @@ export function usePlayerControls({ url, title, start = null, run }: Options) {
   );
 
   const state = playback?.state ?? 'idle';
+  const nearEnd =
+    playback != null &&
+    (state === 'playing' || state === 'paused') &&
+    isNearEnd(playback.time, playback.duration);
   return {
     tracks,
     canSeek: playback != null && playback.supported && (state === 'playing' || state === 'paused'),
@@ -180,6 +184,8 @@ export function usePlayerControls({ url, title, start = null, run }: Options) {
     setSleep,
     /** False while the video is known to stand still. */
     keepAwake: state === 'playing' || (state !== 'paused' && !asleep),
+    /** The episode to offer near the end of this one. */
+    next: nearEnd && tracks ? nextEpisode(tracks.tracks, tracks.active) : null,
     seekBy,
     select,
     onMessage,
