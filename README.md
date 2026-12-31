@@ -13,7 +13,7 @@ Not for Play Store. Sideload only.
 - Local notifications on new episodes, and on new episodes in the dub you watch (per-title mute) + AniHub airing reminders
 - «Розклад»: airing calendar for the next two weeks (AniHub)
 - Watch via WebView (site player), with an episode stepper and a player bar: ±10 s, skip the opening, speed that
-  stays for every episode, sleep timer, dub and episode picker, full screen with these buttons on top. Ads are left alone
+  stays for every episode, sleep timer, dub and episode picker, full screen with ±10 s, speed and exit on top. Ads are left alone
 - New titles open in your usual dub; history shows where you stopped («серія 5 · 12:40»)
 - History by day (clock button on the list) + «Для вас» recommendations; hidden ones can be brought back
 - Backup / restore of lists, progress and history as JSON (Акаунт)
@@ -113,7 +113,9 @@ AniTube's admins allow this app on these conditions. Keep them when changing the
   player's top bar), on the app's own page with only the player in it (`src/anitube/playerShell.ts`). That page
   embeds the players of Ashdi, Tortuga and Fenix as they are, ads included, under the app's own address; no video
   addresses are extracted. Moon reports to AniTube's page only, so its dubs open there. The episode list still
-  comes from AniTube: two requests per title.
+  comes from AniTube: two requests per title, ahead of the update scan's. It is kept on the phone
+  (`src/db/playlists.ts`), so the title opens at once next time and the list is read again behind the video. The
+  player's own full-screen button switches the app's full screen there, and the title's list can be changed below.
 - The player bar talks to AniTube's players (Ashdi, Tortuga, Moon, Fenix) with the same `postMessage` commands the
   site uses (`src/anitube/playerControls.ts`). If a player changes them, its buttons stop working, not the video.
 - Background updates depend on Android battery optimizations — pull-to-refresh is the reliable path.

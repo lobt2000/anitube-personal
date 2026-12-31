@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { Script } from 'node:vm';
-import { buildPlayerShell, isSilentMessage, shellUrl } from '../src/anitube/playerShell';
+import { buildPlayerShell, extendShell, isSilentMessage, shellUrl } from '../src/anitube/playerShell';
 import { parsePlaylist, parsePlaylistSource } from '../src/anitube/playlist';
 import { newsIdFromUrl } from '../src/anitube/parser';
-import { chooseStart } from '../src/lib/appPlayer';
+import { chooseStart, isListEnough, onlyAdds } from '../src/lib/appPlayer';
 
 // The page's own words about its list
 const page = `<div id="cinema" class="playlists-ajax" data-xfname="playlist" data-news_id="6085"></div>
@@ -122,6 +122,32 @@ assert.deepEqual(chooseStart(tracks.slice(2), none), {
   start: { id: '0_1_0_1', index: 0 },
 });
 
+// ---- A list saved earlier ----
+
+const enough = (progress: typeof none | typeof first, released: number) =>
+  isListEnough(tracks, chooseStart(tracks, progress)!, progress, released);
+assert.equal(enough({ ...first, watched: 1 }, 3), true, 'the next episode is there');
+assert.equal(enough({ ...first, watched: 3 }, 3), true, 'the next one is not out yet');
+assert.equal(enough({ ...first, watched: 3 }, 4), false, 'a new episode came out');
+assert.equal(enough({ ...first, watched: 3 }, 0), false, 'nothing known about what is out');
+assert.equal(enough({ ...first, watched: 1, playEpisode: 3, playTime: 60 }, 3), true);
+const sub = { ...none, labels: ['СУБТИТРИ', 'Перша', 'ПЛЕЄР ASHDI'], own: true, watched: 1 };
+assert.equal(enough(sub, 3), false, 'the dub may have caught up');
+
+const longer = tracks.map((t) => ({
+  ...t,
+  episodes: [...t.episodes, { n: 9, label: '9 серія', url: 'https://ashdi.vip/vod/9' }],
+}));
+assert.equal(onlyAdds(tracks, tracks), true);
+assert.equal(onlyAdds(tracks, longer), true);
+assert.equal(onlyAdds(longer, tracks), false, 'an episode is gone');
+assert.equal(onlyAdds(tracks, tracks.slice(1)), false, 'a dub is gone');
+assert.equal(
+  onlyAdds(tracks, tracks.map((t, i) => ({ ...t, labels: tracks[(i + 1) % 4].labels }))),
+  false,
+  'the ids moved to other dubs',
+);
+
 // ---- The page ----
 
 assert.equal(newsIdFromUrl(shellUrl('6085')), '6085');
@@ -134,6 +160,10 @@ assert.ok(!html.includes('<img'));
 assert.ok(!html.includes('moonanime'), 'only what plays here');
 assert.ok(!html.includes('anitube.in.ua'), 'the app does not pass for AniTube');
 new Script(html.match(/<script>([\s\S]*)<\/script>/)![1]);
+
+const extend = extendShell([...evil, ...longer], 1);
+new Script(extend);
+assert.ok(extend.includes('vod/9') && !extend.includes('moonanime') && !extend.includes('</'));
 
 assert.equal(isSilentMessage('{"type":"silent"}'), true);
 assert.equal(isSilentMessage('null'), false);

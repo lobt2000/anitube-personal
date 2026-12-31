@@ -40,8 +40,11 @@ const anitubeFetch = createThrottledFetcher({
   },
 });
 
-async function fetchText(url: string): Promise<string> {
-  const response = await anitubeFetch(url);
+/** `urgent`: the user is waiting for it, so it goes before the update scan's requests. */
+type Priority = { urgent?: boolean };
+
+async function fetchText(url: string, { urgent }: Priority = {}): Promise<string> {
+  const response = await anitubeFetch(url, { urgent });
   return response.text();
 }
 
@@ -75,9 +78,9 @@ export async function fetchMyListPage(
   return { items: parseSearchResults(html), hasNext: hasNextListPage(html, page) };
 }
 
-export async function fetchAnimeMetadata(url: string): Promise<ParsedAnime> {
+export async function fetchAnimeMetadata(url: string, priority?: Priority): Promise<ParsedAnime> {
   const normalized = normalizeAnimeUrl(url);
-  const html = await fetchText(normalized);
+  const html = await fetchText(normalized, priority);
   return parseAnimePage(html, normalized);
 }
 
@@ -85,14 +88,15 @@ export async function fetchAnimeMetadata(url: string): Promise<ParsedAnime> {
  * Dubs, players and episodes of a title, for the app's own player page. Two requests, as
  * on the site: the title's page, then its list, which needs the page's session.
  */
-export async function fetchPlaylist(url: string): Promise<PlaylistTrack[]> {
+export async function fetchPlaylist(url: string, priority?: Priority): Promise<PlaylistTrack[]> {
   const pageUrl = normalizeAnimeUrl(url);
-  const source = parsePlaylistSource(await fetchText(pageUrl));
+  const source = parsePlaylistSource(await fetchText(pageUrl, priority));
   if (!source) return [];
   const { newsId, field, hash } = source;
   const response = await anitubeFetch(
     `${SITE_ORIGIN}/engine/ajax/playlists.php?news_id=${newsId}&xfield=${field}&user_hash=${hash}`,
     {
+      ...priority,
       headers: {
         Accept: 'application/json, text/javascript, */*; q=0.01',
         'X-Requested-With': 'XMLHttpRequest',

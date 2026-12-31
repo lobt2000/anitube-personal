@@ -1,35 +1,46 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { titleNewsId } from '../anitube/parser';
+import { normalizeAnimeUrl, titleNewsId } from '../anitube/parser';
 import { progressFromSite, type WatchedMessage } from '../anitube/playerBridge';
 import { addHistory } from '../db/history';
-import { getTitleById, markTitleSeen, setWatchedEpisode } from '../db/titles';
-import type { TitleRow } from '../db/types';
+import { findTitleByUrl, getTitleById, markTitleSeen, setWatchedEpisode } from '../db/titles';
+import type { TitleRow, TitleStatus } from '../db/types';
 import { success } from '../services/haptics';
 import { changeTitleStatus } from '../services/siteSync';
+import { addTitleByUrl } from '../services/updater';
+
+async function findListed(url: string): Promise<TitleRow | null> {
+  try {
+    return await findTitleByUrl(normalizeAnimeUrl(url));
+  } catch {
+    // Not a title's page.
+    return null;
+  }
+}
 
 /**
  * The title being watched: opening it goes to the history and clears NEW, and its
  * progress follows the player. `title` is undefined while it loads, null for a page
  * that is not from the user's lists.
  */
-export function useWatchedTitle(titleId: number | null) {
-  const [title, setTitle] = useState<TitleRow | null | undefined>(
-    titleId == null ? null : undefined,
-  );
+export function useWatchedTitle(titleId: number | null, url: string) {
+  const [title, setTitle] = useState<TitleRow | null | undefined>(undefined);
 
   useEffect(() => {
-    if (titleId == null) return;
     let cancelled = false;
     void (async () => {
-      await markTitleSeen(titleId);
-      await addHistory(titleId, 'opened');
-      const row = await getTitleById(titleId);
+      // Opened from a recommendation, it may be in the lists all the same.
+      const id = titleId ?? (await findListed(url))?.id;
+      if (id != null) {
+        await markTitleSeen(id);
+        await addHistory(id, 'opened');
+      }
+      const row = id == null ? null : await getTitleById(id);
       if (!cancelled) setTitle(row);
     })();
     return () => {
       cancelled = true;
     };
-  }, [titleId]);
+  }, [titleId, url]);
 
   const patch = useCallback(
     (change: Partial<TitleRow>) =>
@@ -45,12 +56,21 @@ export function useWatchedTitle(titleId: number | null) {
     [id, patch],
   );
 
-  const finish = useCallback(async () => {
-    if (id == null) return;
-    await changeTitleStatus(id, 'completed');
-    success();
-    patch({ status: 'completed' });
-  }, [id, patch]);
+  /** Move the title to a list; one that is in none is added first (reads its page). */
+  const setStatus = useCallback(
+    async (status: TitleStatus) => {
+      if (id != null) {
+        await changeTitleStatus(id, status);
+        patch({ status });
+      } else {
+        const added = await addTitleByUrl(url, { status });
+        await addHistory(added.id, 'opened');
+        setTitle(added);
+      }
+      success();
+    },
+    [id, url, patch],
+  );
 
   // The site's player marks an episode watched after 85% of it: move progress
   // forward to match. Waits for the title to load; each mark is applied once
@@ -65,7 +85,7 @@ export function useWatchedTitle(titleId: number | null) {
     void setWatchedEpisode(title.id, next).then((saved) => patch({ watched_episode: saved }));
   }, [title, siteMark, patch]);
 
-  return { title, setEpisode, finish, onSiteMark: setSiteMark };
+  return { title, setEpisode, setStatus, onSiteMark: setSiteMark };
 }
 
 export type WatchedTitle = ReturnType<typeof useWatchedTitle>;

@@ -14,6 +14,11 @@
  * Leaving fullscreen puts the page back where it was (it jumps to the top
  * otherwise), unless the user touches the screen meanwhile.
  *
+ * On the app's own page the player's fullscreen button works as the app's: the player's
+ * own fullscreen would cover the app's buttons and, once left, only uncover the app's. So
+ * it is closed right away and the app is asked to switch (see playerShell.ts for the
+ * players that can't take this).
+ *
  * And it reports the page's own HTTP error. The WebView's onHttpError can't be used:
  * it also fires for link prefetches, which Cloudflare refuses with a 503 while the
  * open page is fine. A Cloudflare check is left alone, so the user can pass it.
@@ -102,11 +107,26 @@ export const PLAYER_BRIDGE_JS = String.raw`
   }
 
   var lastFullscreen = false;
+  var handingOver = false;
   var fullscreenFromY = 0;
   function reportFullscreen() {
     var on = inFullscreen();
     if (on === lastFullscreen) return;
     lastFullscreen = on;
+    if (on && window.__atpStart) {
+      handingOver = true;
+      var left = (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      if (left && left.catch) left.catch(function () {
+        handingOver = false;
+        post({ type: 'fullscreen', on: true });
+      });
+      return;
+    }
+    if (handingOver) {
+      handingOver = false;
+      post({ type: 'toggleFullscreen' });
+      return;
+    }
     if (on) {
       stopRestoring();
       fullscreenFromY = pageY;
@@ -125,6 +145,8 @@ export type WatchedMessage = { type: 'watched'; newsId: string; episode: number 
 export type PlayerMessage =
   | WatchedMessage
   | { type: 'fullscreen'; on: boolean }
+  /** The player's fullscreen button, where the app's own full screen is used instead. */
+  | { type: 'toggleFullscreen' }
   | { type: 'httpError'; status: number };
 
 /** A message from PLAYER_BRIDGE_JS, or null for anything else. */
@@ -146,6 +168,7 @@ export function parsePlayerMessage(raw: string): PlayerMessage | null {
   if (data.type === 'fullscreen' && typeof data.on === 'boolean') {
     return { type: 'fullscreen', on: data.on };
   }
+  if (data.type === 'toggleFullscreen') return { type: 'toggleFullscreen' };
   if (data.type === 'httpError' && typeof data.status === 'number') {
     return { type: 'httpError', status: data.status };
   }

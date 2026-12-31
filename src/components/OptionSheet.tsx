@@ -7,7 +7,8 @@ type Props<T> = {
   visible: boolean;
   title: string;
   options: readonly { value: T; label: string }[];
-  value: T;
+  /** Null when none is picked yet. */
+  value: T | null;
   onSelect: (value: T) => void;
   onClose: () => void;
 };

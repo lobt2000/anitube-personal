@@ -125,6 +125,11 @@ export async function getTitleById(id: number): Promise<TitleRow | null> {
   return db.getFirstAsync<TitleRow>('SELECT * FROM titles WHERE id = ?', [id]);
 }
 
+/** The title with this address, when it is in the user's lists. */
+export async function findTitleByUrl(url: string): Promise<TitleRow | null> {
+  return getTitleByUrl(await getDb(), url);
+}
+
 export async function listTitles(
   status?: TitleStatus | 'all' | 'favorites',
   sort?: ListSort,

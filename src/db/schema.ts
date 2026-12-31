@@ -94,6 +94,12 @@ const SCHEMA_DDL = `
     recs_json TEXT NOT NULL,
     fetched_at TEXT NOT NULL
   );
+  -- Episode lists for the app's own player page (fetched_at in ms).
+  CREATE TABLE IF NOT EXISTS playlists (
+    news_id TEXT PRIMARY KEY NOT NULL,
+    tracks_json TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+  );
 `;
 
 /** Columns added after the first release, applied in order on open. */
