@@ -9,7 +9,7 @@ export type ThrottledFetcherOptions = {
   minGapMs: number;
   /** Retries after the first attempt for 429/503/network errors. */
   maxRetries?: number;
-  /** Abort a single attempt after this long (ms). */
+  /** Abort a single attempt, its body included, after this long (ms). */
   timeoutMs?: number;
   /** Default headers merged into every request. */
   headers?: Record<string, string>;
@@ -25,6 +25,11 @@ export type ThrottledRequest = {
   headers?: Record<string, string>;
   /** The user is waiting for it: goes before the others in the queue. The gap stays. */
   urgent?: boolean;
+};
+
+/** A response whose body has arrived already. */
+export type ThrottledResponse = Pick<Response, 'ok' | 'status' | 'headers' | 'text'> & {
+  json: () => Promise<unknown>;
 };
 
 const MAX_RETRY_AFTER_MS = 30_000;
@@ -87,19 +92,34 @@ export function createThrottledFetcher(options: ThrottledFetcherOptions) {
     url: string,
     headers: Record<string, string>,
     request: ThrottledRequest,
-  ): Promise<Response> {
+  ): Promise<ThrottledResponse> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      return await fetch(url, {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`timeout after ${timeoutMs}ms for ${url}`));
+        controller.abort();
+      }, timeoutMs);
+    });
+    const load = async (): Promise<ThrottledResponse> => {
+      const response = await fetch(url, {
         method: request.method ?? 'GET',
         body: request.body,
         headers,
         signal: controller.signal,
       });
-    } catch (error) {
-      if (controller.signal.aborted) throw new Error(`timeout after ${timeoutMs}ms for ${url}`);
-      throw error;
+      // Read here: the headers may come and the body never, which would hang the caller.
+      const body = await response.text();
+      return {
+        ok: response.ok,
+        status: response.status,
+        headers: response.headers,
+        text: async () => body,
+        json: async () => JSON.parse(body) as unknown,
+      };
+    };
+    try {
+      return await Promise.race([load(), timeout]);
     } finally {
       clearTimeout(timer);
     }
@@ -109,13 +129,13 @@ export function createThrottledFetcher(options: ThrottledFetcherOptions) {
   return async function throttledFetch(
     url: string,
     request: ThrottledRequest = {},
-  ): Promise<Response> {
+  ): Promise<ThrottledResponse> {
     const headers = { ...options.headers, ...request.headers };
     let lastError: unknown = null;
 
     for (let i = 0; i <= maxRetries; i++) {
       await waitForSlot(request.urgent ?? false);
-      let response: Response;
+      let response: ThrottledResponse;
       try {
         response = await attempt(url, headers, request);
       } catch (error) {

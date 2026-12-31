@@ -1,5 +1,5 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -40,7 +40,7 @@ async function readTracked(): Promise<Map<string, TitleRow>> {
 async function find(input: string): Promise<Found[]> {
   const link = asLink(input);
   if (!link) return searchAnime(input);
-  const parsed = await fetchAnimeMetadata(link);
+  const parsed = await fetchAnimeMetadata(link, { urgent: true });
   // 0 means the page doesn't say, as in the search results.
   return [{ ...parsed, episodesCurrent: parsed.episodesCurrent || null, parsed }];
 }
@@ -50,8 +50,8 @@ function subtitleFor(item: Found): string {
   return `Серій: ${item.episodesCurrent}${item.episodesTotal != null ? ` з ${item.episodesTotal}` : ''}`;
 }
 
-export function AddScreen() {
-  const [query, setQuery] = useState('');
+export function AddScreen({ initialQuery = '' }: { initialQuery?: string }) {
+  const [query, setQuery] = useState(initialQuery);
   const [searching, setSearching] = useState(false);
   const [addingUrl, setAddingUrl] = useState<string | null>(null);
   const [results, setResults] = useState<Found[]>([]);
@@ -89,6 +89,13 @@ export function AddScreen() {
       setSearching(false);
     }
   };
+
+  const searchAtStart = useRef(initialQuery ? onSearch : null);
+  useEffect(() => {
+    const search = searchAtStart.current;
+    searchAtStart.current = null;
+    if (search) void Promise.resolve().then(search);
+  }, []);
 
   const add = async (item: Found, status: TitleStatus) => {
     setAddingUrl(item.url);

@@ -2,6 +2,7 @@ import { fetchAnimeMetadata, fetchMyListPage } from '../anitube/fetch';
 import { LIST_DEFS, normalizeUsername } from '../anitube/lists';
 import { getAiringSchedule } from '../anihub/client';
 import {
+  findAiringOnAniTube,
   matchScheduleToTitles,
   prioritizeTitlesBySchedule,
   reminderCandidates,
@@ -11,15 +12,15 @@ import { getSetting, getUsername, setSetting } from '../db/settings';
 import {
   applyDubEpisodes,
   applyEpisodeUpdate,
+  applyParsedPage,
   forgetDubEpisodes,
   healPlaceholderTitles,
   listTitles,
   markFullCheck,
-  replaceSimilar,
   setTitleStatus,
   upsertTitleFromParsed,
 } from '../db/titles';
-import type { ParsedAnime, TitleRow, TitleStatus } from '../db/types';
+import type { AniHubAiringSlot, ParsedAnime, TitleRow, TitleStatus } from '../db/types';
 import { errorMessage } from '../lib/errorMessage';
 import { dubEpisodes, parseLabels, teamOf } from '../lib/tracks';
 import { collectListCards, planUpdateChecks, wronglyCompleted, type ListCard } from './listCheck';
@@ -62,6 +63,9 @@ const FULL_REFRESH_PER_SCAN = 6;
 
 /** More of them for titles whose dub is behind (each costs a request, one per 2 s). */
 const DUB_CHECKS_PER_SCAN = 10;
+
+/** Schedule titles to look for on AniTube per scan (each costs a request or two). */
+const SCHEDULE_LOOKUPS_PER_SCAN = 6;
 
 /** A new episode in the dub the user watches this title in. */
 export type DubUpdate = { title: TitleRow; team: string; episodes: number };
@@ -154,15 +158,7 @@ async function collectTitles(): Promise<{ titles: TitleRow[]; cards: Map<string,
 /** Read the title's own page and store everything it says. */
 async function checkFullPage(row: TitleRow) {
   const parsed = await fetchAnimeMetadata(row.anitube_url);
-  const outcome = await applyEpisodeUpdate(row.id, {
-    episodesCurrent: parsed.episodesCurrent,
-    episodesTotal: parsed.episodesTotal,
-    newsId: parsed.newsId,
-    name: parsed.name,
-    posterUrl: parsed.posterUrl,
-    genres: parsed.genres,
-  });
-  await replaceSimilar(row.id, parsed.similar);
+  const outcome = await applyParsedPage(row.id, parsed);
   await markFullCheck(row.id);
   return { ...outcome, dub: await checkDub(row, parsed) };
 }
@@ -240,8 +236,10 @@ async function scan(): Promise<UpdateResult> {
   // AniHub airing schedule: check mapped titles that air soon first.
   let titles = found;
   let airing: TrackedAiring[] = [];
+  let slots: AniHubAiringSlot[] = [];
   await optional(async () => {
-    airing = await matchScheduleToTitles(await getAiringSchedule({ onlyUkrainian: true }), found);
+    slots = await getAiringSchedule({ onlyUkrainian: true });
+    airing = await matchScheduleToTitles(slots, found);
     titles = prioritizeTitlesBySchedule(found, airing);
   });
 
@@ -255,6 +253,11 @@ async function scan(): Promise<UpdateResult> {
   await refreshErrorNames(result.errors);
 
   if (wantNotify) await notifyAbout(result);
+  await optional(async () => {
+    if (await findAiringOnAniTube(slots, found, { limit: SCHEDULE_LOOKUPS_PER_SCAN })) {
+      airing = await matchScheduleToTitles(slots, found);
+    }
+  });
   const mutedUrls = new Set(titles.filter((t) => t.notify_muted).map((t) => t.anitube_url));
   const remindable = airing.filter((a) => !mutedUrls.has(a.anitubeUrl));
   if (wantNotify && remindable.length) {

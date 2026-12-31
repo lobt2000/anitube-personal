@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { CLEAR_FALSE_NEW_SQL, FALSE_NEW_KEY } from './queries';
 import { SITE_SYNC_DDL } from './siteSyncQueue';
 
 const SCHEMA_DDL = `
@@ -134,4 +135,9 @@ export async function applySchema(db: SQLiteDatabase): Promise<void> {
   // Statuses as the first versions stored them.
   await db.runAsync(`UPDATE titles SET status = 'watching' WHERE status = 'ongoing'`);
   await db.runAsync(`UPDATE titles SET status = 'completed' WHERE status = 'finished'`);
+  await db.runAsync(CLEAR_FALSE_NEW_SQL);
+  await db.runAsync('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)', [
+    FALSE_NEW_KEY,
+    new Date().toISOString(),
+  ]);
 }

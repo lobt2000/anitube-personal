@@ -79,7 +79,7 @@ export function WelcomeScreen() {
     return (
       <View style={containerStyle}>
         {importedCount != null ? (
-          <Text style={styles.success}>Імпортовано {importedCount} тайтлів</Text>
+          <Text style={styles.success}>Імпортовано тайтлів: {importedCount}</Text>
         ) : null}
         <Text style={styles.title}>Сповіщати про нові серії?</Text>
         <View style={styles.actions}>

@@ -1,13 +1,18 @@
+/** Null for a number that is no character. */
+function fromCode(code: number): string | null {
+  return code <= 0x10ffff ? String.fromCodePoint(code) : null;
+}
+
 export function decodeEntities(input: string): string {
   return input
+    .replace(/&#(\d+);/g, (entity, n) => fromCode(Number(n)) ?? entity)
+    .replace(/&#x([0-9a-f]+);/gi, (entity, h) => fromCode(parseInt(h, 16)) ?? entity)
     .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    // Last, or "&amp;lt;" would be decoded twice.
+    .replace(/&amp;/g, '&');
 }
 
 export function stripTags(input: string): string {

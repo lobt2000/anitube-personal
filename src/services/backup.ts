@@ -45,6 +45,8 @@ async function buildBackup(): Promise<BackupFile> {
       notifyMuted: t.notify_muted === 1,
       genres: parseGenres(t),
       track: parseLabels(t.track_json),
+      playEpisode: t.play_episode,
+      playTime: t.play_time,
     })),
     history,
     hidden,
@@ -94,14 +96,17 @@ async function restoreBackup(backup: BackupFile): Promise<RestoreResult> {
         `INSERT INTO titles (
            anitube_url, name, poster_url, genres_json, episodes_current, episodes_total,
            last_notified_episodes, last_seen_episodes, status, is_favorite, has_unread,
-           created_at, watched_episode, notify_muted, track_json
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+           created_at, watched_episode, notify_muted, track_json,
+           play_episode, play_time
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(anitube_url) DO UPDATE SET
            status = excluded.status,
            is_favorite = excluded.is_favorite,
            notify_muted = excluded.notify_muted,
            watched_episode = MAX(titles.watched_episode, excluded.watched_episode),
            track_json = COALESCE(titles.track_json, excluded.track_json),
+           play_time = CASE WHEN titles.play_episode = 0 THEN excluded.play_time ELSE titles.play_time END,
+           play_episode = CASE WHEN titles.play_episode = 0 THEN excluded.play_episode ELSE titles.play_episode END,
            poster_url = COALESCE(titles.poster_url, excluded.poster_url),
            genres_json = CASE WHEN titles.genres_json = '[]' THEN excluded.genres_json ELSE titles.genres_json END`,
         [
@@ -119,6 +124,8 @@ async function restoreBackup(backup: BackupFile): Promise<RestoreResult> {
           t.watchedEpisode,
           t.notifyMuted ? 1 : 0,
           t.track ? JSON.stringify(t.track) : null,
+          t.playEpisode,
+          t.playTime,
         ],
       );
     }

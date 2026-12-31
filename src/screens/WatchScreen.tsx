@@ -37,6 +37,7 @@ import {
   describeNetworkError,
   type LoadErrorInfo,
 } from '../lib/webLoadError';
+import { isExternalLink, isWebPage } from '../lib/webLinks';
 import { SLEEP_OPTIONS, SPEEDS, speedLabel } from '../lib/playerOptions';
 import { canFinish } from '../lib/progress';
 import { colors, spacing } from '../theme';
@@ -44,6 +45,9 @@ import { colors, spacing } from '../theme';
 const SPEED_OPTIONS = SPEEDS.map((value) => ({ value, label: speedLabel(value) }));
 
 const LIST_OPTIONS = LIST_DEFS.map(({ status, label }) => ({ value: status, label }));
+
+/** onShouldStartLoadWithRequest decides instead (see isWebPage). */
+const ANY_ORIGIN = ['*'];
 
 type Sheet = 'speed' | 'sleep' | 'episodes' | 'list';
 
@@ -89,6 +93,9 @@ function Player({
   const { title, setEpisode, setStatus, onSiteMark } = watched;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<LoadErrorInfo | null>(null);
+  /** Android closed the page's process (low memory, mostly). */
+  const [crashed, setCrashed] = useState(false);
+  const [webKey, setWebKey] = useState(0);
   /** The app's own page is open, but the player in it has not started. */
   const [silent, setSilent] = useState(false);
   const [noticeRead, setNoticeRead] = useState(false);
@@ -173,7 +180,13 @@ function Player({
   const retry = () => {
     setLoadError(null);
     setLoading(true);
-    webRef.current?.reload();
+    // A crashed page cannot reload: it needs a new WebView.
+    if (crashed) {
+      setCrashed(false);
+      setWebKey((key) => key + 1);
+    } else {
+      webRef.current?.reload();
+    }
   };
 
   /** «Не зараз» on the finished-series bar; it comes back the next time the title is opened. */
@@ -286,6 +299,7 @@ function Player({
       <View style={onApp && !expanded ? styles.videoArea : styles.webArea}>
         {view.kind === 'loading' ? null : (
           <WebView
+            key={webKey}
             ref={webRef}
             source={source}
             // The real WebView's User-Agent plus the app's signature.
@@ -296,11 +310,14 @@ function Player({
               // The next page knows nothing of the video that filled the screen.
               if (expanded) expand(false);
             }}
+            originWhitelist={ANY_ORIGIN}
             onShouldStartLoadWithRequest={(request) => {
-              if (view.kind !== 'app' || request.url === view.baseUrl) return true;
-              if (request.url.startsWith('about:')) return true;
+              if (view.kind !== 'app') return isWebPage(request.url);
+              if (request.url === view.baseUrl || request.url.startsWith('about:')) return true;
               // A link in the player (an ad's, mostly): it must not replace the app's page.
-              void Linking.openURL(request.url).catch(() => undefined);
+              if (isExternalLink(request.url)) {
+                void Linking.openURL(request.url).catch(() => undefined);
+              }
               return false;
             }}
             onLoadEnd={() => setLoading(false)}
@@ -308,6 +325,14 @@ function Player({
               // Our overlay replaces the library's "Error loading page" view.
               event.preventDefault();
               setLoadError(describeNetworkError(event.nativeEvent.description));
+            }}
+            onRenderProcessGone={() => {
+              if (expanded) expand(false);
+              setCrashed(true);
+              setLoadError({
+                title: 'Плеєр зупинився',
+                detail: 'Телефону, мабуть, забракло пам’яті.',
+              });
             }}
             injectedJavaScript={PLAYER_BRIDGE_JS + PLAYER_CONTROLS_JS}
             onMessage={(event) => {

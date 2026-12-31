@@ -100,6 +100,8 @@ function parseSdLine(chunk: string, label: string): string | null {
 
 function parseGenresFromFull(html: string): string[] {
   const genreBlock =
+    // The mobile page, the one the app gets.
+    matchFirst(html, /<span>\s*Жанри?:\s*<\/span>\s*<div class="anp-v[^"]*">([\s\S]*?)<\/div>/i) ??
     matchFirst(html, /<strong>\s*Жанр:\s*<\/strong>([\s\S]*?)(?:<hr|<div class="clr")/i) ??
     matchFirst(html, /<dt>\s*Категорія:\s*<\/dt>\s*([^<\n]+)/i) ??
     '';
@@ -143,8 +145,9 @@ export function normalizeAnimeUrl(input: string): string {
   if (!/^https?:\/\//i.test(url)) {
     url = absolutizeUrl(url.startsWith('/') ? url : `/${url}`, SITE_ORIGIN);
   }
-  const parsed = new URL(url);
-  if (!parsed.hostname.endsWith('anitube.in.ua')) {
+  // Android refuses plain http, and the site is on https anyway.
+  const parsed = new URL(url.replace(/^http:/i, 'https:'));
+  if (!/^(www\.)?anitube\.in\.ua$/.test(parsed.hostname)) {
     throw new Error('URL must be on anitube.in.ua');
   }
   parsed.hash = '';

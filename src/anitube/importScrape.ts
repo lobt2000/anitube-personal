@@ -98,6 +98,13 @@ export const SCRAPE_JS = `
         episodesCurrent = parseInt(em[1], 10);
         if (em[2]) episodesTotal = parseInt(em[2], 10);
       }
+      // The mobile card has the count on the poster: «23 з 24».
+      const badge = el.querySelector('.up-series');
+      const bm = !em && badge ? (badge.textContent || '').match(/(\\d+)(?:\\s*з\\s*(\\d+))?/i) : null;
+      if (bm) {
+        episodesCurrent = parseInt(bm[1], 10);
+        if (bm[2]) episodesTotal = parseInt(bm[2], 10);
+      }
       const genres = [];
       const cat = blockText.match(/Категорія:\\s*([^\\n]+)/i) || blockText.match(/Жанр:\\s*([^\\n]+)/i);
       if (cat) {
@@ -207,7 +214,7 @@ export const SCRAPE_JS = `
       totalCount: totalCount,
       mylists: mylists,
       profileHref: profileHref,
-      loggedIn: !!(document.querySelector('a[href*=\"logout\"], a[href*=\"action=logout\"]') || (document.body && /вийти/i.test(document.body.innerText || '')))
+      loggedIn: !!(document.querySelector('a[href*=\"logout\"], a[href*=\"action=logout\"]') || Array.from(document.querySelectorAll('a, button')).some(function(el) { return /^\\s*(вийти|вихід)\\s*$/i.test(el.textContent || ''); }))
     }));
   } catch (e) {
     window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'error', message: String(e) }));
@@ -220,6 +227,16 @@ export function pageFromPath(pathnameOrHref: string | undefined, fallback = 1): 
   if (!pathnameOrHref) return fallback;
   const m = pathnameOrHref.match(/\/page\/(\d+)/i);
   return m ? parseInt(m[1], 10) || fallback : 1;
+}
+
+/** Only titles of AniTube: the page that was open may have been any other. */
+export function isTitleItem(item: Partial<SearchResult> | null | undefined): item is SearchResult {
+  return (
+    typeof item?.name === 'string' &&
+    item.name !== '' &&
+    typeof item.url === 'string' &&
+    /^https:\/\/(www\.)?anitube\.in\.ua\/\d+-/i.test(item.url)
+  );
 }
 
 /** How far the list goes, by everything this page and the earlier ones say. */

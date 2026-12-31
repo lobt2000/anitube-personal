@@ -16,7 +16,7 @@ import { TextField } from '../components/TextField';
 import { getCatalogMeta } from '../db/catalog';
 import { getUsername } from '../db/settings';
 import { useListImport } from '../hooks/useListImport';
-import { errorMessage } from '../lib/errorMessage';
+import { describeSiteError, errorMessage } from '../lib/errorMessage';
 import { exportBackup, importBackup } from '../services/backup';
 import { ensureBundledCatalogImported, exportWikiToDocuments } from '../services/catalogBootstrap';
 import { syncCatalogIncremental } from '../services/catalogSync';
@@ -31,8 +31,7 @@ function siteSyncLabel(state: SiteSyncState): string {
     return `${waiting} Увійдіть на AniTube.`;
   }
   if (state.lastError) {
-    const short = state.lastError.length > 80 ? `${state.lastError.slice(0, 80)}…` : state.lastError;
-    return `${waiting} Остання помилка: ${short}`;
+    return `${waiting} Остання помилка: ${describeSiteError(state.lastError)}`;
   }
   return `${waiting} Надішлються під час наступної перевірки.`;
 }
@@ -167,7 +166,7 @@ function AdvancedSection({ busy, runBusy, debug }: SectionProps & { debug: strin
       const boot = await ensureBundledCatalogImported();
       if (boot.imported) setInfo(boot.reason);
       else await refreshInfo();
-    })();
+    })().catch(() => undefined);
   }, [refreshInfo]);
 
   const updateCatalog = () =>
@@ -255,7 +254,7 @@ export function AccountScreen() {
     try {
       await task();
     } catch (error) {
-      Alert.alert(title, errorMessage(error));
+      Alert.alert(title, describeSiteError(errorMessage(error)));
     } finally {
       setBusy(false);
     }

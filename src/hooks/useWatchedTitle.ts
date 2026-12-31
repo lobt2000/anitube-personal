@@ -36,7 +36,10 @@ export function useWatchedTitle(titleId: number | null, url: string) {
       }
       const row = id == null ? null : await getTitleById(id);
       if (!cancelled) setTitle(row);
-    })();
+    })().catch(() => {
+      // Never leave the screen waiting for the title.
+      if (!cancelled) setTitle(null);
+    });
     return () => {
       cancelled = true;
     };

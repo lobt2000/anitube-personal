@@ -18,7 +18,7 @@ type Props = {
 export function PlayerTopBar({ name, onBack, children, onApp, onSwitch, hidden }: Props) {
   return (
     <View style={[styles.topBar, hidden && styles.hidden]}>
-      <Pressable onPress={onBack} hitSlop={12}>
+      <Pressable onPress={onBack} hitSlop={12} accessibilityRole="button">
         <Text style={styles.back}>← Назад</Text>
       </Pressable>
       <Text style={styles.title} numberOfLines={1}>

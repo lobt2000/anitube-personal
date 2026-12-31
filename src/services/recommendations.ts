@@ -105,8 +105,8 @@ function buildAnchors(
 }
 
 /**
- * Pull "СХОЖЕ АНІМЕ" from watching + completed titles (optional boost).
- * May yield nothing when Cloudflare blocks plain fetch.
+ * Read the pages of watching + completed titles whose genres are not known: without
+ * them a title says nothing about taste. The others are left alone, to spare AniTube.
  */
 export async function enrichFromWatchHistory(options?: {
   maxWatching?: number;
@@ -115,8 +115,10 @@ export async function enrichFromWatchHistory(options?: {
 }): Promise<number> {
   const maxWatching = options?.maxWatching ?? 40;
   const maxCompleted = options?.maxCompleted ?? 60;
-  const watching = (await listTitles('watching')).slice(0, maxWatching);
-  const completed = (await listTitles('completed')).slice(0, maxCompleted);
+  const catalogByUrl: Catalog = new Map((await listCatalogSummaries()).map((e) => [e.url, e]));
+  const unknown = (t: TitleRow) => !categoriesFor(t, catalogByUrl).length;
+  const watching = (await listTitles('watching')).filter(unknown).slice(0, maxWatching);
+  const completed = (await listTitles('completed')).filter(unknown).slice(0, maxCompleted);
   const targets = [...watching, ...completed];
   let ok = 0;
   for (let i = 0; i < targets.length; i++) {

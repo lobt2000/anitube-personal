@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { normalizeTitle, pickConfidentMatch } from '../src/anihub/match';
+import { pickConfidentMatch } from '../src/anihub/match';
+import { normalizeTitle } from '../src/anihub/titleKey';
 import type { AniHubListItem } from '../src/db/types';
 
 assert.equal(normalizeTitle('  Наруто!! '), 'наруто');

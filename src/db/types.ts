@@ -196,4 +196,5 @@ export interface AniHubAiringSlot {
   isUpcoming: boolean;
   titleUkrainian: string | null;
   titleOriginal: string | null;
+  titleEnglish: string | null;
 }

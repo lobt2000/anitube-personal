@@ -11,7 +11,8 @@ Not for Play Store. Sideload only.
 - Add by AniTube URL or site search, picking the list; import your AniTube lists (nickname or profile link)
 - Pull-to-refresh + startup update check; best-effort background checks (`expo-background-task`)
 - Local notifications on new episodes, and on new episodes in the dub you watch (per-title mute) + AniHub airing reminders
-- «Розклад»: airing calendar for the next two weeks (AniHub)
+- «Розклад»: airing calendar for the next two weeks (AniHub); its shows are looked up on AniTube by their original
+  name, once each (again after 3 days when not found)
 - Watch via WebView (site player), with an episode stepper and a player bar: ±10 s, skip the opening, speed that
   stays for every episode, sleep timer, dub and episode picker, full screen with ±10 s, speed and exit on top. Ads are left alone
 - New titles open in your usual dub; history shows where you stopped («серія 5 · 12:40»)

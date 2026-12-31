@@ -62,52 +62,50 @@ async function insertTitle(
 
 export async function upsertTitleFromParsed(parsed: ParsedAnime): Promise<TitleRow> {
   const db = await getDb();
-  const now = new Date().toISOString();
   const existing = await getTitleByUrl(db, parsed.url);
-
-  const genresJson = JSON.stringify(parsed.genres);
-
-  if (existing) {
-    await db.runAsync(
-      `UPDATE titles SET
-        news_id = ?, name = ?, poster_url = ?, genres_json = ?,
-        episodes_current = ?, episodes_total = ?, last_checked_at = ?
-       WHERE id = ?`,
-      [
-        parsed.newsId,
-        parsed.name,
-        parsed.posterUrl,
-        genresJson,
-        parsed.episodesCurrent,
-        parsed.episodesTotal,
-        now,
-        existing.id,
-      ],
-    );
-    await replaceSimilar(existing.id, parsed.similar);
-    return (await getTitleById(existing.id))!;
-  }
+  // The same rules as in an update check: a new episode found here is NEW too.
+  if (existing) return (await applyParsedPage(existing.id, parsed)).title;
 
   const title = await insertTitle(db, {
     url: parsed.url,
     newsId: parsed.newsId,
     name: parsed.name,
     posterUrl: parsed.posterUrl,
-    genresJson,
+    genresJson: JSON.stringify(parsed.genres),
     episodesCurrent: parsed.episodesCurrent,
     episodesTotal: parsed.episodesTotal,
     status: guessStatus(parsed.episodesCurrent, parsed.episodesTotal),
     favorite: false,
   });
   await replaceSimilar(title.id, parsed.similar);
+  // From here on a count of 0 means that nothing is out yet.
+  await markFullCheck(title.id);
   return title;
 }
 
-/** Replace a title's cached «Схоже аніме» rows atomically (one transaction). */
-export async function replaceSimilar(
-  titleId: number,
-  similar: ParsedAnime['similar'],
-): Promise<void> {
+/** Store everything the title's own page says. */
+export async function applyParsedPage(
+  id: number,
+  parsed: ParsedAnime,
+): Promise<{ increased: boolean; title: TitleRow }> {
+  const outcome = await applyEpisodeUpdate(id, {
+    episodesCurrent: parsed.episodesCurrent,
+    episodesTotal: parsed.episodesTotal,
+    newsId: parsed.newsId,
+    name: parsed.name,
+    posterUrl: parsed.posterUrl,
+    genres: parsed.genres,
+  });
+  await replaceSimilar(id, parsed.similar);
+  return outcome;
+}
+
+/**
+ * Replace a title's cached «Схоже аніме» rows atomically (one transaction). The mobile
+ * page has no such section, so an empty list says nothing: the stored rows stay.
+ */
+async function replaceSimilar(titleId: number, similar: ParsedAnime['similar']): Promise<void> {
+  if (!similar.length) return;
   await withTransaction(async (tx) => {
     await tx.runAsync('DELETE FROM similar_cache WHERE from_title_id = ?', [titleId]);
     for (const item of similar) {
@@ -269,10 +267,11 @@ export async function setTitleStatus(id: number, status: TitleStatus): Promise<v
 }
 
 export async function deleteTitle(id: number): Promise<void> {
-  const db = await getDb();
-  await db.runAsync('DELETE FROM history WHERE title_id = ?', [id]);
-  await db.runAsync('DELETE FROM similar_cache WHERE from_title_id = ?', [id]);
-  await db.runAsync('DELETE FROM titles WHERE id = ?', [id]);
+  await withTransaction(async (tx) => {
+    await tx.runAsync('DELETE FROM history WHERE title_id = ?', [id]);
+    await tx.runAsync('DELETE FROM similar_cache WHERE from_title_id = ?', [id]);
+    await tx.runAsync('DELETE FROM titles WHERE id = ?', [id]);
+  });
 }
 
 export async function markTitleSeen(id: number): Promise<void> {
@@ -283,7 +282,7 @@ export async function markTitleSeen(id: number): Promise<void> {
   );
 }
 
-/** What an update check read; omitted fields keep the stored value. */
+/** What an update check read; omitted and empty fields keep the stored value. */
 export type EpisodeUpdate = {
   episodesCurrent: number;
   episodesTotal: number | null;
@@ -301,26 +300,32 @@ export async function applyEpisodeUpdate(
   const existing = await getTitleById(id);
   if (!existing) throw new Error('Title not found');
 
-  const { episodesCurrent, newsId } = update;
+  const { episodesCurrent } = update;
+  const newsId = update.newsId ?? existing.news_id;
   const nextCurrent =
     episodesCurrent === 0 && existing.episodes_current > 0
       ? existing.episodes_current
       : episodesCurrent;
   const nextTotal = update.episodesTotal ?? existing.episodes_total;
-  const increased = nextCurrent > existing.episodes_current;
+  // An imported title without a count: its page has not been read yet, so 0 is «unknown»
+  // and the episodes found now are not new ones.
+  const firstCount = existing.episodes_current === 0 && existing.last_full_check_at == null;
+  const increased = nextCurrent > existing.episodes_current && !firstCount;
   const now = new Date().toISOString();
   const nextName =
     update.name === undefined || isPlaceholderTitle(update.name) ? existing.name : update.name;
-  const posterUrl = update.posterUrl === undefined ? existing.poster_url : update.posterUrl;
-  const genresJson = update.genres ? JSON.stringify(update.genres) : existing.genres_json;
+  const posterUrl = update.posterUrl ?? existing.poster_url;
+  const genresJson = update.genres?.length ? JSON.stringify(update.genres) : existing.genres_json;
   const unread = increased ? 1 : existing.has_unread;
-  const lastNotified = increased ? nextCurrent : existing.last_notified_episodes;
+  const lastNotified =
+    increased || firstCount ? nextCurrent : existing.last_notified_episodes;
+  const lastSeen = firstCount ? nextCurrent : existing.last_seen_episodes;
 
   await db.runAsync(
     `UPDATE titles SET
       news_id = ?, name = ?, poster_url = ?, genres_json = ?,
       episodes_current = ?, episodes_total = ?, last_checked_at = ?,
-      has_unread = ?, last_notified_episodes = ?,
+      has_unread = ?, last_notified_episodes = ?, last_seen_episodes = ?,
       last_episode_at = COALESCE(?, last_episode_at)
      WHERE id = ?`,
     [
@@ -333,6 +338,7 @@ export async function applyEpisodeUpdate(
       now,
       unread,
       lastNotified,
+      lastSeen,
       increased ? now : null,
       id,
     ],
@@ -350,6 +356,7 @@ export async function applyEpisodeUpdate(
     last_checked_at: now,
     has_unread: unread,
     last_notified_episodes: lastNotified,
+    last_seen_episodes: lastSeen,
     last_episode_at: increased ? now : existing.last_episode_at,
   };
   return { increased, title };
