@@ -53,7 +53,7 @@ const styles = StyleSheet.create({
   },
   bar: {
     width: '100%',
-    maxWidth: 560,
+    maxWidth: 360,
     backgroundColor: 'rgba(15,20,25,0.8)',
     borderBottomLeftRadius: 14,
     borderBottomRightRadius: 14,

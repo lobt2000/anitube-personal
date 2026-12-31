@@ -104,7 +104,7 @@ export async function addTitleByUrl(
   url: string,
   options?: { status?: TitleStatus },
 ): Promise<TitleRow> {
-  return addParsedTitle(await fetchAnimeMetadata(url), options);
+  return addParsedTitle(await fetchAnimeMetadata(url, { urgent: true }), options);
 }
 
 /** Same, for a title page that was already read. */

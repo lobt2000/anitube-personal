@@ -3,10 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Linking, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewNavigation } from 'react-native-webview';
-import { STATUS_LABELS } from '../anitube/lists';
+import { LIST_DEFS, STATUS_LABELS } from '../anitube/lists';
 import { EpisodePicker, EpisodesSheet } from '../components/EpisodesSheet';
 import { EpisodeStepper } from '../components/EpisodeStepper';
 import { FullscreenControls } from '../components/FullscreenControls';
+import { ListButton } from '../components/ListButton';
 import { NoticeBar } from '../components/NoticeBar';
 import { NextEpisodeButton } from '../components/NextEpisodeButton';
 import { OptionSheet } from '../components/OptionSheet';
@@ -21,7 +22,8 @@ import {
   playerCommand,
   type TrackPosition,
 } from '../anitube/playerControls';
-import { isSilentMessage } from '../anitube/playerShell';
+import { extendShell, isSilentMessage } from '../anitube/playerShell';
+import type { TitleStatus } from '../db/types';
 import { usePlayerControls } from '../hooks/usePlayerControls';
 import {
   useFullscreenOrientation,
@@ -41,7 +43,9 @@ import { colors, spacing } from '../theme';
 
 const SPEED_OPTIONS = SPEEDS.map((value) => ({ value, label: speedLabel(value) }));
 
-type Sheet = 'speed' | 'sleep' | 'episodes';
+const LIST_OPTIONS = LIST_DEFS.map(({ status, label }) => ({ value: status, label }));
+
+type Sheet = 'speed' | 'sleep' | 'episodes' | 'list';
 
 type Props = {
   titleId: number | null;
@@ -52,7 +56,7 @@ type Props = {
 
 export function WatchScreen(props: Props) {
   const { view, choose, openOnSite } = usePlayerView(props.titleId, props.url);
-  const watched = useWatchedTitle(props.titleId);
+  const watched = useWatchedTitle(props.titleId, props.url);
   // Another page starts everything about the player anew.
   return (
     <Player
@@ -73,7 +77,6 @@ type PlayerProps = Props &
   };
 
 function Player({
-  titleId,
   url,
   name,
   onBack,
@@ -83,7 +86,7 @@ function Player({
   openOnSite,
 }: PlayerProps) {
   const insets = useSafeAreaInsets();
-  const { title, setEpisode, finish, onSiteMark } = watched;
+  const { title, setEpisode, setStatus, onSiteMark } = watched;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<LoadErrorInfo | null>(null);
   /** The app's own page is open, but the player in it has not started. */
@@ -104,9 +107,12 @@ function Player({
     run,
   });
   const onApp = view.kind === 'app';
+  const html = view.kind === 'app' ? view.html : null;
+  const baseUrl = view.kind === 'app' ? view.baseUrl : undefined;
+  // Only a new page may change it: another source loads the page again.
   const source = useMemo(
-    () => (view.kind === 'app' ? { html: view.html, baseUrl: view.baseUrl } : { uri: url }),
-    [view, url],
+    () => (html != null ? { html, baseUrl } : { uri: url }),
+    [html, baseUrl, url],
   );
 
   /** The whole list: players that need AniTube's page are here too, and open there. */
@@ -127,6 +133,13 @@ function Player({
       };
     });
   }, [view, player.tracks, watchedEpisode]);
+
+  // Episodes that came out since the list was saved go to the page while it plays.
+  const pageReady = player.tracks != null;
+  const newerTracks = view.kind === 'app' && view.newer ? view.tracks : null;
+  useEffect(() => {
+    if (pageReady && newerTracks) run(extendShell(newerTracks, watchedEpisode));
+  }, [pageReady, newerTracks, watchedEpisode, run]);
 
   const { select } = player;
   const selectEpisode = useCallback(
@@ -166,6 +179,26 @@ function Player({
   /** «Не зараз» on the finished-series bar; it comes back the next time the title is opened. */
   const [finishDismissed, setFinishDismissed] = useState(false);
 
+  const [listChange, setListChange] = useState<'saving' | 'failed' | null>(null);
+  const moveTo = async (status: TitleStatus) => {
+    if (listChange === 'saving' || status === title?.status) return;
+    setListChange('saving');
+    try {
+      await setStatus(status);
+      setListChange(null);
+    } catch {
+      setListChange('failed');
+    }
+  };
+  const listLabel =
+    listChange === 'saving'
+      ? 'Зберігаю…'
+      : listChange === 'failed'
+        ? 'Не вдалося зберегти. Спробувати ще'
+        : title
+          ? `Список: ${STATUS_LABELS[title.status]}`
+          : 'Додати у список';
+
   // Android hardware back: step back inside the site first, then close the player
   // (without this, Back exits the whole app).
   useEffect(() => {
@@ -197,7 +230,7 @@ function Player({
       onSeek={player.seekBy}
       onSpeed={() => setSheet('speed')}
       onSleep={() => setSheet('sleep')}
-      onEpisodes={onApp && !expanded ? undefined : () => setSheet('episodes')}
+      onEpisodes={onApp ? undefined : () => setSheet('episodes')}
       onExpand={() => expand(!expanded)}
     />
   ) : null;
@@ -245,7 +278,7 @@ function Player({
       {title && canFinish(title) && !finishDismissed && !expanded ? (
         <NoticeBar
           text="Усі серії переглянуто"
-          action={{ label: `У «${STATUS_LABELS.completed}»`, onPress: () => void finish() }}
+          action={{ label: `У «${STATUS_LABELS.completed}»`, onPress: () => void moveTo('completed') }}
           dismiss={{ label: 'Не зараз', onPress: () => setFinishDismissed(true) }}
         />
       ) : null}
@@ -287,7 +320,9 @@ function Player({
               if (message?.type === 'fullscreen') {
                 fullscreenRef.current = message.on;
                 setFullscreenOrientation(message.on || expanded);
-              } else if (message?.type === 'watched' && titleId != null) {
+              } else if (message?.type === 'toggleFullscreen') {
+                expand(!expanded);
+              } else if (message?.type === 'watched') {
                 onSiteMark(message);
               } else if (message?.type === 'httpError') {
                 setLoadError(describeHttpError(message.status));
@@ -335,18 +370,26 @@ function Player({
       {!expanded && bar ? (
         <View style={[styles.playerBar, { paddingBottom: onApp ? 0 : insets.bottom }]}>{bar}</View>
       ) : null}
-      {onApp && !expanded && player.tracks ? (
+      {onApp && !expanded ? (
         <ScrollView
           contentContainerStyle={{
             paddingHorizontal: spacing.lg,
             paddingBottom: spacing.lg + insets.bottom,
           }}
         >
-          <EpisodePicker
-            tracks={tracks}
-            active={player.tracks.active}
-            onSelect={selectEpisode}
+          <ListButton
+            label={listLabel}
+            listed={title != null}
+            disabled={title === undefined || listChange === 'saving'}
+            onPress={() => setSheet('list')}
           />
+          {player.tracks ? (
+            <EpisodePicker
+              tracks={tracks}
+              active={player.tracks.active}
+              onSelect={selectEpisode}
+            />
+          ) : null}
         </ScrollView>
       ) : null}
       <OptionSheet
@@ -368,6 +411,17 @@ function Player({
         onSelect={(option) => {
           player.setSleep(option);
           setSheet(null);
+        }}
+        onClose={() => setSheet(null)}
+      />
+      <OptionSheet
+        visible={sheet === 'list'}
+        title="Список"
+        options={LIST_OPTIONS}
+        value={title?.status ?? null}
+        onSelect={(status) => {
+          setSheet(null);
+          void moveTo(status);
         }}
         onClose={() => setSheet(null)}
       />

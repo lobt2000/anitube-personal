@@ -18,6 +18,48 @@ export type AppStart =
   /** The dub is only in a player that needs AniTube's page. */
   | { on: 'site'; start: TrackPosition };
 
+/** The episode to open: the one left unfinished, else the next one. */
+function wantedEpisode({ watched, playEpisode }: Progress): number {
+  // An episode past the 85% mark counts as watched, so the next one is due.
+  return playEpisode > watched ? playEpisode : watched + 1;
+}
+
+/**
+ * Whether a list saved earlier is enough to open the title without asking AniTube first:
+ * it has the wanted episode in the chosen dub, or that episode is not out yet.
+ */
+export function isListEnough(
+  tracks: PlaylistTrack[],
+  { start }: AppStart,
+  progress: Progress,
+  released: number,
+): boolean {
+  const wanted = wantedEpisode(progress);
+  const chosen = tracks.find((t) => t.id === start.id)?.episodes[start.index];
+  if (chosen?.n === wanted) return true;
+  return (
+    released > 0 &&
+    wanted > released &&
+    tracks.some((t) => t.episodes.some((e) => e.n >= released))
+  );
+}
+
+/**
+ * Whether the newer list only adds to the open one: every dub and episode keeps its place,
+ * so the page can take it while the video plays.
+ */
+export function onlyAdds(open: PlaylistTrack[], newer: PlaylistTrack[]): boolean {
+  return open.every((track) => {
+    const same = newer.find((t) => t.id === track.id);
+    return (
+      same != null &&
+      same.embeddable === track.embeddable &&
+      same.labels.join('\n') === track.labels.join('\n') &&
+      track.episodes.every((e, i) => same.episodes[i]?.label === e.label)
+    );
+  });
+}
+
 const asTracks = (tracks: PlaylistTrack[]) =>
   tracks.map((t) => ({ ...t, episodes: t.episodes.map((e) => ({ ...e, watched: false })) }));
 
@@ -35,9 +77,8 @@ export function chooseStart(tracks: PlaylistTrack[], progress: Progress): AppSta
   const best = (wanted && bestTrack(all, wanted)) || null;
   const bestHere = (wanted && bestTrack(here, wanted)) || null;
 
-  // An episode past the 85% mark counts as watched, so the next one is due.
   const unfinished = progress.playEpisode > progress.watched;
-  const episode = unfinished ? progress.playEpisode : progress.watched + 1;
+  const episode = wantedEpisode(progress);
 
   const team = best && teamOf(best.labels);
   const isOwnDub = progress.own && team != null && !!wanted && teamOf(wanted) === team;

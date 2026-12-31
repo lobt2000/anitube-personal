@@ -23,6 +23,8 @@ export type ThrottledRequest = {
   body?: string;
   /** Merged over the fetcher's default headers. */
   headers?: Record<string, string>;
+  /** The user is waiting for it: goes before the others in the queue. The gap stays. */
+  urgent?: boolean;
 };
 
 const MAX_RETRY_AFTER_MS = 30_000;
@@ -54,20 +56,31 @@ export function createThrottledFetcher(options: ThrottledFetcherOptions) {
 
   let lastRequestAt = 0;
   let backoffUntil = 0;
-  let chain: Promise<void> = Promise.resolve();
+  const urgent: (() => void)[] = [];
+  const usual: (() => void)[] = [];
+  let serving = false;
 
-  /** Queue behind previous requests so the gap holds across concurrent callers. */
-  function waitForSlot(): Promise<void> {
-    const run = async () => {
+  /** Let the queued requests start one by one, so the gap holds across concurrent callers. */
+  async function serve() {
+    if (serving) return;
+    serving = true;
+    while (urgent.length || usual.length) {
       await options.waitBeforeRequest?.();
       const now = Date.now();
       const waitMs = Math.max(0, backoffUntil - now, lastRequestAt + options.minGapMs - now);
       if (waitMs > 0) await sleep(waitMs);
       lastRequestAt = Date.now();
-    };
-    const next = chain.then(run, run);
-    chain = next.catch(() => undefined);
-    return next;
+      // Picked only now: an urgent one may have come during the wait.
+      (urgent.shift() ?? usual.shift())?.();
+    }
+    serving = false;
+  }
+
+  function waitForSlot(isUrgent: boolean): Promise<void> {
+    return new Promise((resolve) => {
+      (isUrgent ? urgent : usual).push(resolve);
+      void serve();
+    });
   }
 
   async function attempt(
@@ -101,7 +114,7 @@ export function createThrottledFetcher(options: ThrottledFetcherOptions) {
     let lastError: unknown = null;
 
     for (let i = 0; i <= maxRetries; i++) {
-      await waitForSlot();
+      await waitForSlot(request.urgent ?? false);
       let response: Response;
       try {
         response = await attempt(url, headers, request);

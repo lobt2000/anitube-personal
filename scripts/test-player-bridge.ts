@@ -19,6 +19,7 @@ assert.deepEqual(parsePlayerMessage('{"type":"fullscreen","on":true}'), {
   on: true,
 });
 assert.equal(parsePlayerMessage('{"type":"fullscreen","on":"yes"}'), null);
+assert.deepEqual(parsePlayerMessage('{"type":"toggleFullscreen"}'), { type: 'toggleFullscreen' });
 
 const watched = { type: 'watched', newsId: '6085', episode: 5 } as const;
 
@@ -74,6 +75,7 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
     observe() {}
   }
   window.MutationObserver = FakeObserver;
+  let exits = 0;
   const sandbox = {
     window,
     MutationObserver: FakeObserver,
@@ -86,6 +88,10 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
     },
     document: {
       body: {},
+      exitFullscreen: () => {
+        exits += 1;
+        return Promise.resolve();
+      },
       fullscreenElement: null as unknown,
       querySelector: () => ({}),
       querySelectorAll: (selector: string) =>
@@ -166,6 +172,22 @@ assert.doesNotThrow(() => new Function(PLAYER_BRIDGE_JS), 'valid JavaScript');
   fireWindow('touchstart');
   flushTimers();
   assert.ok(scrolledTo.length <= 1, 'no scrolling back after the touch');
+  assert.equal(exits, 0, "on the site's page the player's fullscreen is its own");
+
+  // On the app's page the player's button is the app's
+  const press = () => {
+    posted.length = 0;
+    sandbox.document.fullscreenElement = {};
+    fire();
+    assert.deepEqual(posted, [], 'nothing before it is left');
+    sandbox.document.fullscreenElement = null;
+    fire();
+    return posted.map((m) => JSON.parse(m));
+  };
+  window.__atpStart = { resumeAt: 0 };
+  assert.deepEqual(press(), [{ type: 'toggleFullscreen' }]);
+  assert.deepEqual(press(), [{ type: 'toggleFullscreen' }], 'every time');
+  assert.equal(exits, 2);
 }
 
 // The page's own HTTP error is reported (a refused link prefetch never gets here: it loads no page)

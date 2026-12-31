@@ -68,6 +68,23 @@ assert.equal(parseRetryAfterMs(null, 2), 4000, 'exponential fallback');
   assert.ok(starts[1] - starts[0] >= 55 && starts[2] - starts[1] >= 55, `gaps: ${starts}`);
 }
 
+// An urgent request goes before the queued ones, and the gap still holds
+{
+  const order: string[] = [];
+  const starts: number[] = [];
+  globalThis.fetch = (async (url: string) => {
+    order.push(url);
+    starts.push(Date.now());
+    return new Response('ok');
+  }) as typeof fetch;
+  const f = createThrottledFetcher({ minGapMs: 60 });
+  const scan = [f('scan1'), f('scan2'), f('scan3')];
+  await scan[0];
+  await Promise.all([...scan, f('player', { urgent: true })]);
+  assert.deepEqual(order, ['scan1', 'player', 'scan2', 'scan3']);
+  for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] >= 55, `gaps: ${starts}`);
+}
+
 // waitBeforeRequest holds queued requests until it resolves (player open → scan pauses)
 {
   let calls = 0;
