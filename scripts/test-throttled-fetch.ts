@@ -128,3 +128,15 @@ assert.equal(parseRetryAfterMs(null, 2), 4000, 'exponential fallback');
 }
 
 console.log('ok: throttled fetch');
+
+// The headers come, the body never: the request still ends.
+{
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(new ReadableStream({ start() {} }));
+  try {
+    const hanging = createThrottledFetcher({ minGapMs: 0, timeoutMs: 30, maxRetries: 0 });
+    await assert.rejects(hanging('https://x.test/'), /timeout after 30ms/);
+  } finally {
+    globalThis.fetch = real;
+  }
+}

@@ -111,7 +111,7 @@ export async function searchAnime(query: string): Promise<SearchResult[]> {
   const q = query.trim();
   if (!q) return [];
   const url = `${SITE_ORIGIN}/index.php?do=search&subaction=search&from_page=0&story=${encodeURIComponent(q)}`;
-  const html = await fetchText(url);
+  const html = await fetchText(url, { urgent: true });
   return parseSearchResults(html);
 }
 

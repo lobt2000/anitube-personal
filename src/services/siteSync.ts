@@ -11,6 +11,7 @@ import {
   type FlushOutcome,
 } from '../db/siteSyncQueue';
 import type { TitleStatus } from '../db/types';
+import { cancelAiringReminders } from './notifications';
 
 /**
  * App → AniTube: list changes the user makes in the app also go to their AniTube
@@ -24,6 +25,10 @@ import type { TitleStatus } from '../db/types';
 /** The user moved a title to another list. */
 export async function changeTitleStatus(id: number, status: TitleStatus): Promise<void> {
   await setTitleStatus(id, status);
+  if (status === 'completed' || status === 'dropped') {
+    const title = await getTitleById(id);
+    if (title) void cancelAiringReminders(title.anitube_url);
+  }
   await queueTitleForSite(id);
 }
 

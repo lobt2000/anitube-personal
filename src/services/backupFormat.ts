@@ -18,6 +18,9 @@ export type BackupTitle = {
   genres: string[];
   /** Dub and player last watched (tab labels); older backups have none. */
   track: string[] | null;
+  /** Where the video was left; older backups have none. */
+  playEpisode: number;
+  playTime: number;
 };
 
 export type BackupFile = {
@@ -42,7 +45,20 @@ function backupStatus(raw: unknown): TitleStatus {
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
 const num = (v: unknown, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? v : fallback;
-const isAniTubeUrl = (u: string) => /^https?:\/\/(www\.)?anitube\.in\.ua\//i.test(u);
+/** A whole number from 0. */
+const count = (v: unknown): number => Math.max(0, Math.floor(num(v, 0)));
+
+/** The address of an AniTube page, over https; null for any other. */
+function aniTubeUrl(v: unknown): string | null {
+  const url = str(v)?.replace(/^http:/i, 'https:') ?? '';
+  return /^https:\/\/(www\.)?anitube\.in\.ua\//i.test(url) ? url : null;
+}
+
+/** An image over https: Android loads no other. */
+function imageUrl(v: unknown): string | null {
+  const url = str(v)?.replace(/^http:/i, 'https:') ?? '';
+  return /^https:\/\//i.test(url) ? url : null;
+}
 
 /** Parse + sanitize an untrusted backup. Throws a user-readable error. */
 export function parseBackup(text: string): BackupFile {
@@ -60,29 +76,31 @@ export function parseBackup(text: string): BackupFile {
 
   const titles: BackupTitle[] = [];
   for (const t of Array.isArray(o.titles) ? o.titles : []) {
-    const r = t as Record<string, unknown>;
-    const url = str(r.url);
+    const r = (t ?? {}) as Record<string, unknown>;
+    const url = aniTubeUrl(r.url);
     const name = str(r.name);
-    if (!url || !name || !isAniTubeUrl(url)) continue;
+    if (!url || !name) continue;
     titles.push({
       url,
       name,
-      posterUrl: str(r.posterUrl),
+      posterUrl: imageUrl(r.posterUrl),
       status: backupStatus(r.status),
       favorite: r.favorite === true,
-      episodesCurrent: Math.max(0, num(r.episodesCurrent, 0)),
-      episodesTotal: typeof r.episodesTotal === 'number' ? r.episodesTotal : null,
-      watchedEpisode: Math.max(0, num(r.watchedEpisode, 0)),
+      episodesCurrent: count(r.episodesCurrent),
+      episodesTotal: count(r.episodesTotal) || null,
+      watchedEpisode: count(r.watchedEpisode),
       notifyMuted: r.notifyMuted === true,
       genres: Array.isArray(r.genres) ? r.genres.filter((g) => typeof g === 'string') : [],
       track: parseLabels(JSON.stringify(r.track ?? null)),
+      playEpisode: count(r.playEpisode),
+      playTime: count(r.playTime),
     });
   }
 
   const history: BackupFile['history'] = [];
   for (const h of Array.isArray(o.history) ? o.history : []) {
-    const r = h as Record<string, unknown>;
-    const url = str(r.url);
+    const r = (h ?? {}) as Record<string, unknown>;
+    const url = aniTubeUrl(r.url);
     const at = str(r.at);
     if (!url || !at || !Number.isFinite(Date.parse(at))) continue;
     history.push({
@@ -95,8 +113,8 @@ export function parseBackup(text: string): BackupFile {
 
   const hidden: BackupFile['hidden'] = [];
   for (const h of Array.isArray(o.hidden) ? o.hidden : []) {
-    const r = h as Record<string, unknown>;
-    const url = str(r.url);
+    const r = (h ?? {}) as Record<string, unknown>;
+    const url = aniTubeUrl(r.url);
     if (!url) continue;
     hidden.push({ url, name: str(r.name), hiddenAt: str(r.hiddenAt) ?? new Date().toISOString() });
   }

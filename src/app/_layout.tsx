@@ -72,12 +72,12 @@ export default function RootLayout() {
         decision = 'skip';
       }
       await configureAndroidChannel();
-      // New users get the prompt from the welcome flow instead.
-      if (decision !== 'show') await askNotificationsIfUndetermined();
       if (!cancelled) {
         setOnboarded(decision !== 'show');
         setReady(true);
       }
+      // New users get the prompt from the welcome flow instead.
+      if (decision !== 'show') void askNotificationsIfUndetermined();
       // The first screen doesn't need it, so it no longer delays it.
       try {
         await registerBackgroundUpdates();

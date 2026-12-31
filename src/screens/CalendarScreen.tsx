@@ -1,4 +1,4 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import {
   Pressable,
@@ -14,6 +14,7 @@ import { DayHeader } from '../components/DayHeader';
 import { listContent, screenStyles } from '../components/screenStyles';
 import { SkeletonList } from '../components/SkeletonCard';
 import { listTitles } from '../db/titles';
+import { describeSiteError, errorMessage } from '../lib/errorMessage';
 import { openWatch } from '../navigation/watch';
 import { colors, spacing } from '../theme';
 
@@ -38,7 +39,7 @@ export function CalendarScreen() {
       setNow(Date.now());
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Не вдалося завантажити розклад');
+      setError(`Розклад не завантажився: ${describeSiteError(errorMessage(e), 'AniHub')}`);
     }
   }, []);
 
@@ -80,6 +81,8 @@ export function CalendarScreen() {
         <Pressable
           style={[styles.chip, onlyTracked && styles.chipActive]}
           onPress={() => setOnlyTracked(true)}
+          accessibilityRole="button"
+          accessibilityState={{ selected: onlyTracked }}
         >
           <Text style={[styles.chipText, onlyTracked && styles.chipTextActive]}>
             Мої ({trackedCount})
@@ -88,6 +91,8 @@ export function CalendarScreen() {
         <Pressable
           style={[styles.chip, !onlyTracked && styles.chipActive]}
           onPress={() => setOnlyTracked(false)}
+          accessibilityRole="button"
+          accessibilityState={{ selected: !onlyTracked }}
         >
           <Text style={[styles.chipText, !onlyTracked && styles.chipTextActive]}>
             Усі ({items.length})
@@ -101,7 +106,13 @@ export function CalendarScreen() {
         keyExtractor={(item) => String(item.slot.id)}
         stickySectionHeadersEnabled
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.accent}
+            colors={[colors.accent]}
+            progressBackgroundColor={colors.surface}
+          />
         }
         contentContainerStyle={listContent(sections)}
         ListEmptyComponent={
@@ -117,8 +128,13 @@ export function CalendarScreen() {
           const url = item.anitubeUrl;
           return (
             <Pressable
-              disabled={!url}
-              onPress={() => url && openWatch({ titleId: item.titleId, url, name: item.name })}
+              // Not matched with AniTube says nothing about its being there: look for it.
+              onPress={() =>
+                url
+                  ? openWatch({ titleId: item.titleId, url, name: item.name })
+                  : router.push({ pathname: '/add', params: { q: item.name } })
+              }
+              accessibilityRole="button"
               style={({ pressed }) => [styles.row, pressed && styles.pressed]}
             >
               <Text style={[styles.time, aired && styles.muted]}>{timeOf(item.slot.airingAtMs)}</Text>
@@ -127,8 +143,9 @@ export function CalendarScreen() {
                   {item.name}
                 </Text>
                 <Text style={styles.sub}>
-                  {item.slot.episode}-та серія{aired ? ' · вийшла' : ''}
-                  {!url ? ' · немає на AniTube' : ''}
+                  серія {item.slot.episode}
+                  {aired ? ' · вийшла' : ''}
+                  {!url ? ' · знайти на AniTube' : ''}
                 </Text>
               </View>
               {item.tracked ? <Text style={styles.badge}>моє</Text> : null}

@@ -5,11 +5,12 @@ import { STATUS_LABELS } from '../anitube/lists';
 import { ActionToast } from '../components/ActionToast';
 import { TitleActionsSheet } from '../components/TitleActionsSheet';
 import { removeFromHistory, restoreHistory } from '../db/history';
-import { deleteTitle, setFavorite, setNotifyMuted, setWatchedEpisode } from '../db/titles';
+import { deleteTitle, getTitleById, setFavorite, setNotifyMuted, setWatchedEpisode } from '../db/titles';
 import type { TitleRow } from '../db/types';
 import { createPendingDeletes } from '../lib/pendingDeletes';
 import { canFinish } from '../lib/progress';
 import { selection } from '../services/haptics';
+import { cancelAiringReminders } from '../services/notifications';
 import { changeTitleStatus } from '../services/siteSync';
 import { TOAST_MS, useToast } from './useToast';
 
@@ -41,8 +42,10 @@ export function useTitleActions({
       hide(`delete-${id}`);
       let deleted = false;
       try {
+        const title = await getTitleById(id);
         await deleteTitle(id);
         deleted = true;
+        if (title) void cancelAiringReminders(title.anitube_url);
       } finally {
         // Reload before unhiding, so the deleted row can't flash back. If the reload
         // fails, the row stays hidden: ids are never reused.
@@ -153,6 +156,7 @@ export function useTitleActions({
           void update(async (t) => {
             const muted = !t.notify_muted;
             await setNotifyMuted(t.id, muted);
+            if (muted) void cancelAiringReminders(t.anitube_url);
             return { notify_muted: muted ? 1 : 0 };
           })
         }

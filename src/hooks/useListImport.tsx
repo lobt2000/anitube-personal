@@ -1,10 +1,12 @@
+import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, StyleSheet } from 'react-native';
+import { Alert, BackHandler, StyleSheet } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
 import {
   SCRAPE_JS,
   buildImportQueue,
+  isTitleItem,
   notePageCount,
   pageFromPath,
   shouldContinue,
@@ -25,10 +27,17 @@ import { MIN_REQUEST_GAP_MS, SITE_ORIGIN, USER_AGENT } from '../anitube/constant
 import { holdSiteRequests } from '../anitube/fetch';
 import { getUsername, saveUsername } from '../db/settings';
 import { upsertFromListItem } from '../db/titles';
+import { isWebPage } from '../lib/webLinks';
 import { colors, spacing } from '../theme';
 
 /** Tries to open the right page of a list before giving the list up. */
 const MAX_WRONG_PAGE_RETRIES = 3;
+
+/** AniTube blocks for 10 s after too many requests. */
+const BLOCKED_RETRY_MS = 11_000;
+
+/** onShouldStartLoadWithRequest decides instead (see isWebPage). */
+const ANY_ORIGIN = ['*'];
 
 function parseMessage(raw: string): ScrapeMessage | null {
   try {
@@ -46,7 +55,7 @@ async function savePage(
   const seenBefore = job.seenUrls.size;
   let added = 0;
   for (const item of page.items ?? []) {
-    if (!item.url || !item.name) continue;
+    if (!isTitleItem(item)) continue;
     job.seenUrls.add(item.url);
     await upsertFromListItem(item, job.status, job.favorite);
     added += 1;
@@ -73,14 +82,20 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
   const importedRef = useRef(0);
   const phaseRef = useRef<ImportPhase>('idle');
   const usernameRef = useRef('');
+  /** AniTube answered with an error: the page that is open is not the list. */
+  const blockedRef = useRef(false);
+  /** Lists given up because AniTube did not show them. */
+  const failedRef = useRef<string[]>([]);
 
   useEffect(() => {
-    void getUsername().then((v) => {
-      if (v) {
-        setUsername(v);
-        usernameRef.current = v;
-      }
-    });
+    void getUsername()
+      .then((v) => {
+        if (v) {
+          setUsername(v);
+          usernameRef.current = v;
+        }
+      })
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -134,11 +149,12 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
       Alert.alert('Потрібен нік', 'Вкажіть ваш логін AniTube (як у профілі /user/ІМʼЯ).');
       return;
     }
-    void saveUsername(user);
+    void saveUsername(user).catch(() => undefined);
     usernameRef.current = user;
     setUsername(user);
     jobsRef.current = buildImportQueue(user);
     importedRef.current = 0;
+    failedRef.current = [];
     setImported(0);
     busyRef.current = false;
     setPhaseSafe('importing');
@@ -146,13 +162,32 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
     startJob(jobsRef.current[0]);
   }, [username, startJob]);
 
-  /** Close the AniTube window. Titles imported so far stay. */
-  const cancel = () => {
+  /** Close the AniTube window, saying why. Titles imported so far stay. */
+  const stop = useCallback((why: string | null) => {
     const wasImporting = phaseRef.current === 'importing';
     jobsRef.current = [];
     setPhaseSafe('idle');
-    setStatusText(wasImporting ? `Імпорт зупинено. Імпортовано записів: ${importedRef.current}` : null);
-  };
+    setStatusText(
+      wasImporting
+        ? `${why ?? 'Імпорт зупинено.'} Імпортовано записів: ${importedRef.current}`
+        : why,
+    );
+  }, []);
+  const cancel = useCallback(() => stop(null), [stop]);
+
+  // Back closes the window, as it does everywhere else.
+  const windowOpen = phase === 'login' || phase === 'importing';
+  // Not from another tab, where the import goes on.
+  useFocusEffect(
+    useCallback(() => {
+      if (!windowOpen) return;
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+        cancel();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [windowOpen, cancel]),
+  );
 
   const advanceOrFinish = useCallback(() => {
     jobsRef.current.shift();
@@ -162,7 +197,11 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
       return;
     }
     setPhaseSafe('done');
-    setStatusText(`Готово. Імпортовано записів: ${importedRef.current}`);
+    const failed = failedRef.current;
+    setStatusText(
+      `Готово. Імпортовано записів: ${importedRef.current}` +
+        (failed.length ? `. AniTube не показав: ${failed.join(', ')}. Спробуйте пізніше.` : ''),
+    );
     onFinishedRef.current?.(importedRef.current);
   }, [startJob]);
 
@@ -194,15 +233,22 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
     );
     if (job.wrongPageRetries <= MAX_WRONG_PAGE_RETRIES) {
       setStatusText(`Імпорт: ${job.label} — переходжу на стор. ${job.page}…`);
-      openPage(job, job.wrongPageRetries >= 2);
+      if (blockedRef.current) {
+        setTimeout(() => {
+          if (phaseRef.current === 'importing' && jobsRef.current[0] === job) openPage(job, true);
+        }, BLOCKED_RETRY_MS);
+      } else {
+        openPage(job, job.wrongPageRetries >= 2);
+      }
     } else {
+      failedRef.current.push(job.label);
       advanceOrFinish();
     }
   };
 
   const onListPage = async (job: ImportJob, page: ScrapedPage) => {
     const shown = pageFromPath(page.path || page.href, page.currentPage || 1);
-    if (shown !== job.page) {
+    if (shown !== job.page || blockedRef.current) {
       onWrongPage(job, page, shown);
       return;
     }
@@ -241,13 +287,15 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
     if (message?.type === 'error') {
       setStatusText(message.message ?? 'Помилка скрапінгу');
     } else if (message?.type === 'page' && phaseRef.current === 'login') {
-      await onLoginPage(message);
+      await onLoginPage(message).catch(() => undefined);
     } else if (message?.type === 'page' && phaseRef.current === 'importing') {
       const job = jobsRef.current[0];
       if (busyRef.current || !job) return;
       busyRef.current = true;
       try {
         await onListPage(job, message);
+      } catch {
+        stop('Не вдалося зберегти сторінку, імпорт зупинено.');
       } finally {
         setTimeout(() => {
           busyRef.current = false;
@@ -268,6 +316,19 @@ export function useListImport(options?: { onFinished?: (imported: number) => voi
         thirdPartyCookiesEnabled
         javaScriptEnabled
         domStorageEnabled
+        originWhitelist={ANY_ORIGIN}
+        onShouldStartLoadWithRequest={(request) => isWebPage(request.url)}
+        onLoadStart={() => {
+          blockedRef.current = false;
+        }}
+        onHttpError={({ nativeEvent: { statusCode } }) => {
+          // 404 is a list the user does not have: empty, not blocked.
+          blockedRef.current = statusCode === 403 || statusCode === 429 || statusCode >= 500;
+        }}
+        onError={(event) => {
+          event.preventDefault();
+          stop('Немає зв’язку з AniTube.');
+        }}
         onLoadEnd={() => {
           setTimeout(() => {
             webRef.current?.injectJavaScript(SCRAPE_JS);

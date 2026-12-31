@@ -11,11 +11,11 @@ import { getSetting, getUsername, setSetting } from '../db/settings';
 import {
   applyDubEpisodes,
   applyEpisodeUpdate,
+  applyParsedPage,
   forgetDubEpisodes,
   healPlaceholderTitles,
   listTitles,
   markFullCheck,
-  replaceSimilar,
   setTitleStatus,
   upsertTitleFromParsed,
 } from '../db/titles';
@@ -154,15 +154,7 @@ async function collectTitles(): Promise<{ titles: TitleRow[]; cards: Map<string,
 /** Read the title's own page and store everything it says. */
 async function checkFullPage(row: TitleRow) {
   const parsed = await fetchAnimeMetadata(row.anitube_url);
-  const outcome = await applyEpisodeUpdate(row.id, {
-    episodesCurrent: parsed.episodesCurrent,
-    episodesTotal: parsed.episodesTotal,
-    newsId: parsed.newsId,
-    name: parsed.name,
-    posterUrl: parsed.posterUrl,
-    genres: parsed.genres,
-  });
-  await replaceSimilar(row.id, parsed.similar);
+  const outcome = await applyParsedPage(row.id, parsed);
   await markFullCheck(row.id);
   return { ...outcome, dub: await checkDub(row, parsed) };
 }

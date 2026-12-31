@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   buildImportQueue,
+  isTitleItem,
   notePageCount,
   pageFromPath,
   shouldContinue,
@@ -68,3 +69,11 @@ assert.equal(decide(120, 1300, 11, { hasNext: true }).more, false);
 }
 
 console.log('ok: import scrape');
+
+// Only AniTube's titles are saved, whatever page was open.
+const scrapedItem = (url: unknown, name: unknown = 'A') => isTitleItem({ url, name } as never);
+assert.equal(scrapedItem('https://anitube.in.ua/1-a.html'), true);
+assert.equal(scrapedItem('https://evil.example/1-a.html'), false);
+assert.equal(scrapedItem('javascript:alert(1)'), false);
+assert.equal(scrapedItem('https://anitube.in.ua/1-a.html', ''), false);
+assert.equal(isTitleItem(null), false);

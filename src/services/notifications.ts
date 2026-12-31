@@ -86,6 +86,27 @@ async function loadScheduledReminderIds(): Promise<Set<number>> {
 }
 
 /**
+ * Take back the reminders of a title the user deleted, muted or no longer follows.
+ * Never throws: they are optional.
+ */
+export async function cancelAiringReminders(anitubeUrl: string): Promise<void> {
+  try {
+    const cancelled = new Set<number>();
+    for (const { identifier, content } of await Notifications.getAllScheduledNotificationsAsync()) {
+      if (content.data?.kind !== 'anihub_airing' || content.data.anitubeUrl !== anitubeUrl) continue;
+      await Notifications.cancelScheduledNotificationAsync(identifier);
+      cancelled.add(Number(content.data.scheduleId));
+    }
+    if (!cancelled.size) return;
+    // Forgotten here too, so they are set again if the title comes back.
+    const kept = [...(await loadScheduledReminderIds())].filter((id) => !cancelled.has(id));
+    await setSetting(AIRING_REMINDERS_KEY, JSON.stringify(kept));
+  } catch {
+    // They will fire as before.
+  }
+}
+
+/**
  * Schedule local reminders for mapped titles on AniHub airing schedule.
  * Fires ~45 min after air time (JP schedule) so AniTube may already have the ep.
  * Deduped by AniHub schedule entry id. Does not replace AniTube episode digests.
@@ -112,7 +133,7 @@ export async function scheduleAiringReminders(
       await Notifications.scheduleNotificationAsync({
         content: {
           title: 'За розкладом AniHub',
-          body: `«${name}»: очікується ${ep}-та серія — перевір AniTube`,
+          body: `«${name}»: серія ${ep} уже може бути на AniTube`,
           data: {
             kind: 'anihub_airing',
             scheduleId: item.slot.id,

@@ -49,3 +49,25 @@ assert.equal(parsed.hidden.length, 1);
 assert.equal(backupFileName(new Date('2026-12-23T09:00:00Z')), 'anitube-backup-2026-12-23.json');
 
 console.log('ok: backup format');
+
+// Untrusted values: null rows, foreign addresses, fractions; the place in the video is kept.
+{
+  const backup = parseBackup(
+    JSON.stringify({
+      app: 'anitube-personal',
+      version: 1,
+      titles: [
+        null,
+        { url: 'http://anitube.in.ua/1-a.html', name: 'A', posterUrl: 'file:///x.png', watchedEpisode: 2.7, episodesTotal: -1, playEpisode: 3, playTime: 65 },
+      ],
+      history: [null, { url: 'https://evil.example/', at: '2026-12-01T10:00:00.000Z' }],
+      hidden: [{ url: 'javascript:alert(1)' }, null],
+    }),
+  );
+  const [title] = backup.titles;
+  assert.equal(title.url, 'https://anitube.in.ua/1-a.html');
+  assert.equal(title.posterUrl, null);
+  assert.deepEqual([title.watchedEpisode, title.episodesTotal], [2, null]);
+  assert.deepEqual([title.playEpisode, title.playTime], [3, 65]);
+  assert.deepEqual([backup.history.length, backup.hidden.length], [0, 0]);
+}

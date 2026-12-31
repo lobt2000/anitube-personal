@@ -66,7 +66,7 @@ export function useRecommendations(show: (toast: Toast) => void) {
     setItems(next);
   }, []);
 
-  /** From the cache while nothing changed; `rebuild` also reads «Схоже аніме» again. */
+  /** From the cache while nothing changed; `rebuild` also reads the genres that are missing. */
   const load = useCallback(
     async (rebuild: boolean) => {
       setLoading(true);
@@ -99,16 +99,17 @@ export function useRecommendations(show: (toast: Toast) => void) {
         showItems(recs);
 
         if (rebuild && (stats.watching > 0 || stats.completed > 0)) {
-          setProgress('Перевіряю «Схоже аніме» на AniTube…');
-          await enrichFromWatchHistory({
+          const read = await enrichFromWatchHistory({
             maxWatching: 25,
             maxCompleted: 25,
             onProgress: (done, total, name) => {
-              setProgress(`Схоже аніме: ${done} з ${total} · ${name}`);
+              setProgress(`Читаю жанри: ${done} з ${total} · ${name}`);
             },
           });
-          recs = await buildRecommendations();
-          showItems(recs);
+          if (read > 0) {
+            recs = await buildRecommendations();
+            showItems(recs);
+          }
         }
 
         await updateCachedRecommendations(recs);
@@ -159,7 +160,7 @@ export function useRecommendations(show: (toast: Toast) => void) {
       try {
         await action();
       } catch (e) {
-        Alert.alert('Помилка', errorMessage(e));
+        Alert.alert('Не вдалося', describeSiteError(errorMessage(e)));
       } finally {
         setBusyUrl(null);
       }
