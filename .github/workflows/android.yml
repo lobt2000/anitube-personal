@@ -66,6 +66,9 @@ jobs:
 
       # Gradle signs with the template's debug key. Re-sign with the fixed key from repo secrets,
       # so each APK updates the last one. Secrets are unavailable on PRs from forks.
+      # Installs up to 1.2.0 have the debug key: the APK carries that key's consent to the new one
+      # (a signing lineage), so it installs over them and keeps their data. Android 9+; on older
+      # versions the debug key stays in use. Once updated, debug-signed APKs are refused.
       - name: Sign APK
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
@@ -80,8 +83,13 @@ jobs:
             keystore="$RUNNER_TEMP/signing.jks"
             trap 'rm -f "$keystore"' EXIT
             echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$keystore"
-            "$apksigner" sign --ks "$keystore" --ks-key-alias "$SIGNING_KEY_ALIAS" \
-              --ks-pass env:SIGNING_KEYSTORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD "$apk"
+            old=(--ks android/app/debug.keystore --ks-key-alias androiddebugkey
+              --ks-pass pass:android --key-pass pass:android)
+            new=(--ks "$keystore" --ks-key-alias "$SIGNING_KEY_ALIAS"
+              --ks-pass env:SIGNING_KEYSTORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD)
+            "$apksigner" rotate --out "$RUNNER_TEMP/lineage" --old-signer "${old[@]}" --new-signer "${new[@]}"
+            "$apksigner" sign "${old[@]}" --next-signer "${new[@]}" --lineage "$RUNNER_TEMP/lineage" \
+              --rotation-min-sdk-version 28 "$apk"
           else
             echo "::warning::SIGNING_KEYSTORE_BASE64 is not set; the APK has a debug key and will not install over the existing app."
           fi

@@ -74,8 +74,9 @@ Or with GitHub Actions (no EAS build needed): `.github/workflows/android.yml` bu
 push to `master`, on pull requests, and on demand (Actions → Android build → Run workflow). Download it
 from the run's **Artifacts** (`anitube-personal-release`).
 
-It signs with these repository secrets (Settings → Secrets and variables → Actions). Use the EAS keystore,
-otherwise the APK will not install over the existing app. Download it with
+It signs with these repository secrets (Settings → Secrets and variables → Actions). The key must stay the
+same, otherwise the next APK will not install over the app. Installs up to 1.2.0 have the debug key; the APK
+updates those too, on Android 9+. An EAS keystore can be downloaded with
 `npx eas-cli@latest credentials -p android` → production → credentials.json → Download; the values are in
 `credentials.json`:
 
