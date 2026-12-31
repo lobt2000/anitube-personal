@@ -91,6 +91,7 @@ function asAiringSlot(raw: Record<string, unknown>): AniHubAiringSlot | null {
     isUpcoming: Boolean(raw.is_upcoming),
     titleUkrainian: anime?.title_ukrainian != null ? String(anime.title_ukrainian) : null,
     titleOriginal: anime?.title_original != null ? String(anime.title_original) : null,
+    titleEnglish: anime?.title_english != null ? String(anime.title_english) : null,
   };
 }
 

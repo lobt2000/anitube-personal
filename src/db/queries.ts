@@ -30,6 +30,20 @@ export const FILTER_COUNTS_SQL = `SELECT
        COALESCE(SUM(${CONTINUE_WHERE}), 0) AS "continue"
      FROM titles`;
 
+/**
+ * One-time repair. Lists imported up to 1.2.0 had no episode counts (stored as 0), so the
+ * first check took every episode for a new one. Such titles were never seen with a count
+ * (`last_seen_episodes` = 0) and are finished or got their count right after the import.
+ */
+export const FALSE_NEW_KEY = 'false_new_cleared_v1';
+export const CLEAR_FALSE_NEW_SQL = `UPDATE titles
+     SET has_unread = 0, last_seen_episodes = episodes_current, last_episode_at = NULL
+     WHERE has_unread = 1 AND last_seen_episodes = 0 AND episodes_current > 1
+       AND dub_episodes = 0
+       AND (episodes_current >= episodes_total
+         OR julianday(last_episode_at) - julianday(created_at) < 2)
+       AND NOT EXISTS (SELECT 1 FROM settings WHERE key = '${FALSE_NEW_KEY}')`;
+
 /** Put removed history rows back, given as one JSON array. */
 export const RESTORE_HISTORY_SQL = `INSERT OR IGNORE INTO history (id, title_id, event, at, note)
      SELECT json_extract(value, '$.id'), json_extract(value, '$.title_id'),

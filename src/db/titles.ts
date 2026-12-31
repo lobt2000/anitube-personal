@@ -78,6 +78,8 @@ export async function upsertTitleFromParsed(parsed: ParsedAnime): Promise<TitleR
     favorite: false,
   });
   await replaceSimilar(title.id, parsed.similar);
+  // From here on a count of 0 means that nothing is out yet.
+  await markFullCheck(title.id);
   return title;
 }
 
@@ -305,20 +307,25 @@ export async function applyEpisodeUpdate(
       ? existing.episodes_current
       : episodesCurrent;
   const nextTotal = update.episodesTotal ?? existing.episodes_total;
-  const increased = nextCurrent > existing.episodes_current;
+  // An imported title without a count: its page has not been read yet, so 0 is «unknown»
+  // and the episodes found now are not new ones.
+  const firstCount = existing.episodes_current === 0 && existing.last_full_check_at == null;
+  const increased = nextCurrent > existing.episodes_current && !firstCount;
   const now = new Date().toISOString();
   const nextName =
     update.name === undefined || isPlaceholderTitle(update.name) ? existing.name : update.name;
   const posterUrl = update.posterUrl ?? existing.poster_url;
   const genresJson = update.genres?.length ? JSON.stringify(update.genres) : existing.genres_json;
   const unread = increased ? 1 : existing.has_unread;
-  const lastNotified = increased ? nextCurrent : existing.last_notified_episodes;
+  const lastNotified =
+    increased || firstCount ? nextCurrent : existing.last_notified_episodes;
+  const lastSeen = firstCount ? nextCurrent : existing.last_seen_episodes;
 
   await db.runAsync(
     `UPDATE titles SET
       news_id = ?, name = ?, poster_url = ?, genres_json = ?,
       episodes_current = ?, episodes_total = ?, last_checked_at = ?,
-      has_unread = ?, last_notified_episodes = ?,
+      has_unread = ?, last_notified_episodes = ?, last_seen_episodes = ?,
       last_episode_at = COALESCE(?, last_episode_at)
      WHERE id = ?`,
     [
@@ -331,6 +338,7 @@ export async function applyEpisodeUpdate(
       now,
       unread,
       lastNotified,
+      lastSeen,
       increased ? now : null,
       id,
     ],
@@ -348,6 +356,7 @@ export async function applyEpisodeUpdate(
     last_checked_at: now,
     has_unread: unread,
     last_notified_episodes: lastNotified,
+    last_seen_episodes: lastSeen,
     last_episode_at: increased ? now : existing.last_episode_at,
   };
   return { increased, title };

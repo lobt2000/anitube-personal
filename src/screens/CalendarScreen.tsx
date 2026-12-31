@@ -1,5 +1,5 @@
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   RefreshControl,
@@ -9,11 +9,13 @@ import {
   View,
 } from 'react-native';
 import { groupCalendar, type CalendarItem } from '../anihub/calendar';
-import { loadAiringCalendar } from '../anihub/schedule';
+import { getAiringSchedule } from '../anihub/client';
+import { annotateSchedule, findAiringOnAniTube } from '../anihub/schedule';
 import { DayHeader } from '../components/DayHeader';
 import { listContent, screenStyles } from '../components/screenStyles';
 import { SkeletonList } from '../components/SkeletonCard';
 import { listTitles } from '../db/titles';
+import type { AniHubAiringSlot } from '../db/types';
 import { describeSiteError, errorMessage } from '../lib/errorMessage';
 import { openWatch } from '../navigation/watch';
 import { colors, spacing } from '../theme';
@@ -32,16 +34,41 @@ export function CalendarScreen() {
   // Snapshot of "now" taken at load time (keeps render pure).
   const [now, setNow] = useState(() => Date.now());
 
+  /** AniTube is being searched for shows whose page is not known yet. */
+  const [searching, setSearching] = useState(false);
+  const searchingRef = useRef(false);
+
+  const search = useCallback(async (slots: AniHubAiringSlot[]) => {
+    if (searchingRef.current) return;
+    searchingRef.current = true;
+    setSearching(true);
+    // Read again each time: the user may have changed the lists meanwhile.
+    const show = async () => setItems(await annotateSchedule(slots, await listTitles('all')));
+    try {
+      await findAiringOnAniTube(slots, await listTitles('all'), {
+        onFound: () => void show().catch(() => undefined),
+      });
+      await show();
+    } catch {
+      // Offline or blocked: tried again the next time the screen opens.
+    } finally {
+      searchingRef.current = false;
+      setSearching(false);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     try {
-      const tracked = await listTitles('all');
-      setItems(await loadAiringCalendar(tracked));
+      const slots = await getAiringSchedule({ onlyUkrainian: true });
+      const loaded = await annotateSchedule(slots, await listTitles('all'));
+      setItems(loaded);
       setNow(Date.now());
       setError(null);
+      if (loaded.some((item) => !item.anitubeUrl)) void search(slots);
     } catch (e) {
       setError(`Розклад не завантажився: ${describeSiteError(errorMessage(e), 'AniHub')}`);
     }
-  }, []);
+  }, [search]);
 
   useFocusEffect(
     useCallback(() => {
@@ -100,6 +127,7 @@ export function CalendarScreen() {
         </Pressable>
       </View>
       {error ? <Text style={styles.error}>{error}</Text> : null}
+      {searching ? <Text style={styles.info}>Шукаю тайтли розкладу на AniTube…</Text> : null}
 
       <SectionList
         sections={sections}
@@ -118,7 +146,7 @@ export function CalendarScreen() {
         ListEmptyComponent={
           <Text style={screenStyles.emptyText}>
             {onlyTracked
-              ? 'Немає ваших тайтлів у розкладі на найближчі два тижні. Розклад працює для тайтлів, зіставлених з AniHub (відбувається поступово у фоні).'
+              ? 'У найближчі два тижні ваших тайтлів у розкладі немає. Тут є лише серії, які виходять з українською озвучкою.'
               : 'Розклад порожній або недоступний.'}
           </Text>
         }
@@ -182,6 +210,11 @@ const styles = StyleSheet.create({
   },
   chipTextActive: {
     color: colors.text,
+  },
+  info: {
+    color: colors.accent,
+    fontSize: 12,
+    marginBottom: spacing.sm,
   },
   error: {
     color: colors.danger,

@@ -9,6 +9,7 @@ import { getAnime, searchAnime } from './client';
 import { BATCH_LIMIT, MAP_COOLDOWN_DAYS } from './constants';
 import { applyAniHubMapMigrations } from './mapSchema';
 import { pickConfidentMatch } from './match';
+import { searchName } from './titleKey';
 
 let schemaReady = false;
 
@@ -198,7 +199,7 @@ async function resolveAniHubId(input: {
   if (inCooldown(existing)) return null;
 
   try {
-    const candidates = await searchAnime(input.name, 10);
+    const candidates = await searchAnime(searchName(input.name), 20);
     const picked = pickConfidentMatch(input.name, candidates, {
       year: input.year,
       type: input.type,
@@ -219,6 +220,22 @@ async function resolveAniHubId(input: {
   } catch {
     return existing?.anihub_id ?? null;
   }
+}
+
+/** Remember that an AniTube page is this AniHub title. The rest is read later (see the batch). */
+export async function linkAniHubTitle(
+  anitubeUrl: string,
+  anihubId: number,
+  matchedName: string | null,
+  confidence: AniHubMatchConfidence,
+): Promise<void> {
+  const db = await mapDb();
+  // What is stored for another AniHub title does not describe this one.
+  await db.runAsync('DELETE FROM anihub_map WHERE anitube_url = ? AND anihub_id <> ?', [
+    anitubeUrl,
+    anihubId,
+  ]);
+  await upsertMap({ anitubeUrl, anihubId, matchedName, confidence });
 }
 
 /** Refresh description/banner/genres/dub for an already-mapped title. */
@@ -287,7 +304,7 @@ export async function runAniHubMapBatch(
   }>(
     `SELECT t.anitube_url, t.name, c.year, c.anime_type
      FROM titles t LEFT JOIN catalog c ON c.anitube_url = t.anitube_url
-     ORDER BY t.has_unread DESC, t.last_checked_at DESC, t.name ASC`,
+     ORDER BY t.status = 'watching' DESC, t.status = 'planned' DESC, t.has_unread DESC, t.last_checked_at DESC, t.name ASC`,
   );
   const maps = await listAniHubMapsByUrls(titles.map((t) => t.anitube_url));
   let attempted = 0;

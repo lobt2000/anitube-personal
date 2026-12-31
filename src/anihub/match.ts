@@ -1,26 +1,11 @@
 import type { AniHubListItem, AniHubMatchConfidence } from '../db/types';
-
-export function normalizeTitle(name: string): string {
-  return name
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[ʼ'`´]/g, '')
-    .replace(/[!?.,:;'"«»„""()[\]{}]/g, ' ')
-    .replace(/[:：]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function candidateNames(item: AniHubListItem): string[] {
-  return [item.title_ukrainian, item.title_original, item.title_english]
-    .filter((x): x is string => !!x && x.trim().length > 0)
-    .map(normalizeTitle);
-}
+import { sameTitle, titleKey } from './titleKey';
 
 function exactHits(queryName: string, candidates: AniHubListItem[]): AniHubListItem[] {
-  const q = normalizeTitle(queryName);
-  if (!q) return [];
-  return candidates.filter((c) => candidateNames(c).includes(q));
+  const query = titleKey([queryName]);
+  return candidates.filter((c) =>
+    sameTitle(query, titleKey([c.title_ukrainian, c.title_original, c.title_english])),
+  );
 }
 
 function normalizeType(t: string | null | undefined): string | null {
